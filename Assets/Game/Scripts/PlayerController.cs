@@ -1,0 +1,359 @@
+using System.Collections;
+using UnityEngine;
+
+/// <summary>
+/// First-person player controller with walk/sprint/crouch, flashlight, [E] interaction,
+/// hiding state support for cabinets, and jumpscare death sequence.
+/// </summary>
+[RequireComponent(typeof(CharacterController))]
+public class PlayerController : MonoBehaviour
+{
+    public Camera playerCamera;
+    public Light flashlight;
+
+    [Header("Movement")]
+    public float walkSpeed = 3.1f;
+    public float sprintSpeed = 5.2f;
+    public float crouchSpeed = 1.5f;
+    public float exhaustedSpeed = 2.1f;
+    public float jumpForce = 5.2f;
+
+    [Header("Stamina")]
+    public float maxStamina = 100f;
+    public float stamina = 100f;
+    public float staminaDrain = 22f;
+    public float staminaRecover = 16f;
+    public float exhaustedRecover = 10f;
+    public float exhaustedRecoverThreshold = 25f;
+
+    [Header("Flashlight")]
+    public float maxFlashlightBattery = 100f;
+    public float flashlightBattery = 100f;
+    public float batteryDrainPerSec = 0.65f;
+    public float batteryRechargePerSec = 3.5f;
+    public bool flashlightOn = true;
+
+    [Header("Interaction")]
+    public float interactRange = 3.2f;
+
+    CharacterController cc;
+    float pitch;
+    float verticalSpeed;
+    float bobTime;
+    float baseFlashlightIntensity = 5.5f;
+    bool crouching;
+    bool hidden;
+    bool sprinting;
+    bool isExhausted;
+    bool isDying;
+    Coroutine deathRoutine;
+
+    public bool IsHidden => hidden;
+    public bool IsSprinting => sprinting;
+    public bool IsDying => isDying;
+    public float Stamina01 => Mathf.Clamp01(stamina / Mathf.Max(1f, maxStamina));
+    public float Battery01 => Mathf.Clamp01(flashlightBattery / Mathf.Max(1f, maxFlashlightBattery));
+    public float Yaw => transform.eulerAngles.y;
+
+    void Awake()
+    {
+        cc = GetComponent<CharacterController>();
+        if (playerCamera == null) playerCamera = GetComponentInChildren<Camera>(true);
+        if (flashlight != null) baseFlashlightIntensity = flashlight.intensity;
+    }
+
+    void Update()
+    {
+        GameManager gm = GameManager.Instance;
+        if (gm == null || !gm.IsPlaying || isDying) return;
+
+        if (Cursor.lockState != CursorLockMode.Locked)
+        {
+            if (Input.GetMouseButtonDown(0))
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+            return;
+        }
+
+        HandleMouseLook(gm);
+        HandleMovement();
+        HandleFlashlight();
+        HandleInteraction(gm);
+    }
+
+    void HandleMouseLook(GameManager gm)
+    {
+        float sens = gm.mouseSensitivity;
+        float mx = Input.GetAxis("Mouse X") * sens;
+        float my = Input.GetAxis("Mouse Y") * sens * (gm.invertY ? -1f : 1f);
+
+        transform.Rotate(0f, mx, 0f);
+        pitch = Mathf.Clamp(pitch - my, -80f, 75f);
+
+        if (playerCamera != null)
+        {
+            playerCamera.fieldOfView = Mathf.Lerp(playerCamera.fieldOfView, gm.playerFov, Time.deltaTime * 10f);
+        }
+    }
+
+    void HandleMovement()
+    {
+        bool crouchInput = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.C);
+        if (!crouchInput && crouching)
+        {
+            int mask = ~LayerMask.GetMask("Player", "Ignore Raycast");
+            if (Physics.Raycast(transform.position + Vector3.up * 1.0f, Vector3.up, 0.85f, mask, QueryTriggerInteraction.Ignore))
+                crouchInput = true;
+        }
+        crouching = crouchInput;
+
+        float h = Input.GetAxisRaw("Horizontal");
+        float v = Input.GetAxisRaw("Vertical");
+        Vector3 move = transform.right * h + transform.forward * v;
+        if (move.sqrMagnitude > 1f) move.Normalize();
+        bool moving = move.sqrMagnitude > 0.02f;
+
+        bool wantSprint = (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)) && v > 0.1f && !crouching;
+        if (wantSprint && moving && !isExhausted)
+        {
+            stamina = Mathf.Max(0f, stamina - staminaDrain * Time.deltaTime);
+            if (stamina <= 0f) isExhausted = true;
+        }
+        else
+        {
+            float rec = isExhausted ? exhaustedRecover : staminaRecover;
+            if (!moving) rec *= 1.35f;
+            stamina = Mathf.Min(maxStamina, stamina + rec * Time.deltaTime);
+            if (isExhausted && stamina >= exhaustedRecoverThreshold) isExhausted = false;
+        }
+
+        sprinting = wantSprint && moving && !isExhausted;
+        float speed = crouching ? crouchSpeed : (sprinting ? sprintSpeed : (isExhausted ? exhaustedSpeed : walkSpeed));
+
+        if (cc != null && cc.enabled)
+        {
+            bool grounded = cc.isGrounded;
+            if (grounded && verticalSpeed < 0f) verticalSpeed = -1.5f;
+            if (grounded && !crouching && Input.GetKeyDown(KeyCode.Space))
+                verticalSpeed = jumpForce;
+
+            verticalSpeed += Physics.gravity.y * Time.deltaTime;
+            cc.Move((move * speed + Vector3.up * verticalSpeed) * Time.deltaTime);
+
+            float targetHeight = crouching ? 1.15f : 1.8f;
+            cc.height = Mathf.Lerp(cc.height, targetHeight, Time.deltaTime * 10f);
+            cc.center = new Vector3(0f, cc.height * 0.5f, 0f);
+        }
+
+        if (playerCamera != null)
+        {
+            Vector3 lp = playerCamera.transform.localPosition;
+            float targetY = crouching ? 0.92f : 1.56f;
+            lp.y = Mathf.Lerp(lp.y, targetY, Time.deltaTime * 10f);
+
+            if (cc != null && cc.isGrounded && moving)
+            {
+                bobTime += Time.deltaTime * speed * (sprinting ? 2.5f : 1.9f);
+                lp.y += Mathf.Sin(bobTime) * (sprinting ? 0.022f : 0.012f);
+                lp.x = Mathf.Cos(bobTime * 0.5f) * (sprinting ? 0.014f : 0.007f);
+            }
+            else
+            {
+                lp.x = Mathf.Lerp(lp.x, 0f, Time.deltaTime * 8f);
+            }
+
+            playerCamera.transform.localPosition = lp;
+            playerCamera.transform.localRotation = Quaternion.Euler(pitch, 0f, -h * (sprinting ? 1.8f : 0.9f));
+        }
+    }
+
+    void HandleFlashlight()
+    {
+        if (Input.GetKeyDown(KeyCode.F))
+        {
+            if (flashlightBattery > 2f || flashlightOn)
+                flashlightOn = !flashlightOn;
+        }
+
+        if (flashlightOn && flashlightBattery > 0f)
+        {
+            flashlightBattery = Mathf.Max(0f, flashlightBattery - batteryDrainPerSec * Time.deltaTime);
+            if (flashlightBattery <= 0f) flashlightOn = false;
+        }
+        else if (!flashlightOn && flashlightBattery < maxFlashlightBattery)
+        {
+            flashlightBattery = Mathf.Min(maxFlashlightBattery, flashlightBattery + batteryRechargePerSec * Time.deltaTime);
+        }
+
+        if (flashlight != null)
+        {
+            flashlight.enabled = flashlightOn && flashlightBattery > 0f;
+            if (flashlight.enabled)
+            {
+                float flicker = flashlightBattery < 18f ? Random.Range(0.55f, 1.0f) : 1.0f;
+                flashlight.intensity = baseFlashlightIntensity * flicker;
+            }
+            if (playerCamera != null)
+                flashlight.transform.rotation = Quaternion.Slerp(flashlight.transform.rotation, playerCamera.transform.rotation, Time.deltaTime * 16f);
+        }
+    }
+
+    void HandleInteraction(GameManager gm)
+    {
+        Interactable target = null;
+        if (playerCamera != null)
+        {
+            Vector3 origin = playerCamera.transform.position;
+            Vector3 dir = playerCamera.transform.forward;
+            int mask = ~LayerMask.GetMask("Player", "Ignore Raycast");
+
+            if (Physics.Raycast(origin, dir, out RaycastHit hit, interactRange, mask, QueryTriggerInteraction.Ignore))
+                target = hit.collider.GetComponent<Interactable>() ?? hit.collider.GetComponentInParent<Interactable>();
+
+            if (target == null)
+            {
+                RaycastHit[] sphereHits = Physics.SphereCastAll(origin, 0.32f, dir, interactRange, mask, QueryTriggerInteraction.Ignore);
+                float bestDist = float.MaxValue;
+                for (int i = 0; i < sphereHits.Length; i++)
+                {
+                    Collider col = sphereHits[i].collider;
+                    if (col == null || col.GetComponentInParent<PlayerController>() != null) continue;
+                    Interactable cand = col.GetComponent<Interactable>() ?? col.GetComponentInParent<Interactable>();
+                    if (cand == null) continue;
+                    if (IsSightBlockedToInteractable(origin, col, cand, mask)) continue;
+                    if (sphereHits[i].distance < bestDist)
+                    {
+                        bestDist = sphereHits[i].distance;
+                        target = cand;
+                    }
+                }
+            }
+
+            // Proximity cone fallback so low books on tables/crates detect cleanly when standing beside them
+            if (target == null)
+            {
+                Collider[] nearby = Physics.OverlapSphere(origin, interactRange, mask, QueryTriggerInteraction.Ignore);
+                float bestScore = float.MaxValue;
+                for (int i = 0; i < nearby.Length; i++)
+                {
+                    Collider col = nearby[i];
+                    if (col == null || col.GetComponentInParent<PlayerController>() != null) continue;
+                    Interactable cand = col.GetComponent<Interactable>() ?? col.GetComponentInParent<Interactable>();
+                    if (cand == null) continue;
+                    Vector3 toCand = col.bounds.center - origin;
+                    float dist = toCand.magnitude;
+                    if (dist < 0.05f || dist > interactRange) continue;
+                    float angle = Vector3.Angle(dir, toCand / dist);
+                    if (angle > 60f) continue;
+                    if (IsSightBlockedToInteractable(origin, col, cand, mask)) continue;
+                    float score = dist + angle * 0.02f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        target = cand;
+                    }
+                }
+            }
+        }
+
+        if (target != null)
+        {
+            gm.SetPrompt("[E] " + target.Prompt);
+            if (Input.GetKeyDown(KeyCode.E))
+                target.Interact(this);
+        }
+        else
+        {
+            gm.SetPrompt("");
+        }
+    }
+
+    static bool IsSightBlockedToInteractable(Vector3 origin, Collider col, Interactable cand, int mask)
+    {
+        if (!Physics.Linecast(origin, col.bounds.center, out RaycastHit blockHit, mask, QueryTriggerInteraction.Ignore))
+            return false;
+        Interactable hitOwner = blockHit.collider.GetComponent<Interactable>() ?? blockHit.collider.GetComponentInParent<Interactable>();
+        if (hitOwner == cand || blockHit.collider.GetComponentInParent<PlayerController>() != null)
+            return false;
+        return true;
+    }
+
+    public void SetHidden(bool value)
+    {
+        hidden = value;
+    }
+
+    public void Teleport(Vector3 position, float yaw)
+    {
+        if (cc == null) cc = GetComponent<CharacterController>();
+        if (cc != null) cc.enabled = false;
+        transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
+        pitch = 0f;
+        verticalSpeed = 0f;
+        if (playerCamera != null)
+            playerCamera.transform.localRotation = Quaternion.identity;
+        if (cc != null) cc.enabled = true;
+    }
+
+    public void CancelDeath()
+    {
+        if (deathRoutine != null)
+        {
+            StopCoroutine(deathRoutine);
+            deathRoutine = null;
+        }
+        isDying = false;
+        hidden = false;
+    }
+
+    public void ResetForRun(Vector3 position, float yaw, float battery)
+    {
+        CancelDeath();
+        crouching = false;
+        sprinting = false;
+        isExhausted = false;
+        stamina = maxStamina;
+        flashlightBattery = Mathf.Clamp(battery, 0f, maxFlashlightBattery);
+        flashlightOn = flashlightBattery > 2f;
+        if (cc != null)
+        {
+            cc.height = 1.8f;
+            cc.center = new Vector3(0f, 0.9f, 0f);
+        }
+        Teleport(position, yaw);
+    }
+
+    public void TriggerDeath(Transform killer)
+    {
+        if (isDying) return;
+        isDying = true;
+        hidden = false;
+        deathRoutine = StartCoroutine(DeathSequence(killer));
+    }
+
+    IEnumerator DeathSequence(Transform killer)
+    {
+        float elapsed = 0f;
+        Vector3 lookTarget = killer != null ? killer.position + Vector3.up * 1.55f : transform.position + transform.forward;
+        while (elapsed < 0.75f)
+        {
+            elapsed += Time.deltaTime;
+            if (playerCamera != null)
+            {
+                Vector3 dir = (lookTarget - playerCamera.transform.position).normalized;
+                if (dir.sqrMagnitude > 0.001f)
+                {
+                    playerCamera.transform.rotation = Quaternion.Slerp(
+                        playerCamera.transform.rotation,
+                        Quaternion.LookRotation(dir),
+                        Time.deltaTime * 16f);
+                }
+            }
+            yield return null;
+        }
+        deathRoutine = null;
+        GameManager.Instance?.GameOver();
+    }
+}
