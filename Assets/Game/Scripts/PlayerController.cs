@@ -36,19 +36,33 @@ public class PlayerController : MonoBehaviour
     [Header("Interaction")]
     public float interactRange = 3.2f;
 
+    [Header("Audio")]
+    public AudioSource footstepSource;
+    public AudioClip[] footstepClips = new AudioClip[0];
+    public float walkStepInterval = 0.48f;
+    public float sprintStepInterval = 0.31f;
+    public float crouchStepInterval = 0.68f;
+    public float walkStepVolume = 0.45f;
+    public float sprintStepVolume = 0.68f;
+    public float crouchStepVolume = 0.20f;
+
     CharacterController cc;
     float pitch;
     float verticalSpeed;
     float bobTime;
+    float stepTimer;
+    int lastStepIndex = -1;
     float baseFlashlightIntensity = 5.5f;
     bool crouching;
     bool hidden;
+    CabinetController currentCabinet;
     bool sprinting;
     bool isExhausted;
     bool isDying;
     Coroutine deathRoutine;
 
     public bool IsHidden => hidden;
+    public CabinetController CurrentCabinet => currentCabinet;
     public bool IsSprinting => sprinting;
     public bool IsDying => isDying;
     public float Stamina01 => Mathf.Clamp01(stamina / Mathf.Max(1f, maxStamina));
@@ -60,6 +74,11 @@ public class PlayerController : MonoBehaviour
         cc = GetComponent<CharacterController>();
         if (playerCamera == null) playerCamera = GetComponentInChildren<Camera>(true);
         if (flashlight != null) baseFlashlightIntensity = flashlight.intensity;
+        if (footstepSource == null) footstepSource = GetComponent<AudioSource>();
+        if (footstepSource == null) footstepSource = gameObject.AddComponent<AudioSource>();
+        footstepSource.playOnAwake = false;
+        footstepSource.loop = false;
+        footstepSource.spatialBlend = 0f;
     }
 
     void Update()
@@ -167,6 +186,35 @@ public class PlayerController : MonoBehaviour
             playerCamera.transform.localPosition = lp;
             playerCamera.transform.localRotation = Quaternion.Euler(pitch, 0f, -h * (sprinting ? 1.8f : 0.9f));
         }
+
+        HandleFootsteps(cc != null && cc.isGrounded && moving);
+    }
+
+    void HandleFootsteps(bool groundedMoving)
+    {
+        if (!groundedMoving)
+        {
+            stepTimer = Mathf.Min(stepTimer, 0.14f);
+            return;
+        }
+
+        stepTimer -= Time.deltaTime;
+        if (stepTimer > 0f) return;
+
+        stepTimer = crouching ? crouchStepInterval : (sprinting ? sprintStepInterval : walkStepInterval);
+        if (footstepSource == null || footstepClips == null || footstepClips.Length == 0) return;
+
+        int idx = Random.Range(0, footstepClips.Length);
+        if (footstepClips.Length > 1 && idx == lastStepIndex)
+            idx = (idx + 1) % footstepClips.Length;
+        lastStepIndex = idx;
+
+        AudioClip clip = footstepClips[idx];
+        if (clip == null) return;
+
+        float vol = crouching ? crouchStepVolume : (sprinting ? sprintStepVolume : walkStepVolume);
+        footstepSource.pitch = Random.Range(0.96f, 1.05f) * (sprinting ? 1.05f : (crouching ? 0.98f : 1.0f));
+        footstepSource.PlayOneShot(clip, vol);
     }
 
     void HandleFlashlight()
@@ -280,9 +328,10 @@ public class PlayerController : MonoBehaviour
         return true;
     }
 
-    public void SetHidden(bool value)
+    public void SetHidden(bool value, CabinetController cabinet = null)
     {
         hidden = value;
+        currentCabinet = value ? cabinet : null;
     }
 
     public void Teleport(Vector3 position, float yaw)
@@ -306,6 +355,7 @@ public class PlayerController : MonoBehaviour
         }
         isDying = false;
         hidden = false;
+        currentCabinet = null;
     }
 
     public void ResetForRun(Vector3 position, float yaw, float battery)
@@ -314,6 +364,7 @@ public class PlayerController : MonoBehaviour
         crouching = false;
         sprinting = false;
         isExhausted = false;
+        stepTimer = 0.15f;
         stamina = maxStamina;
         flashlightBattery = Mathf.Clamp(battery, 0f, maxFlashlightBattery);
         flashlightOn = flashlightBattery > 2f;
@@ -330,6 +381,7 @@ public class PlayerController : MonoBehaviour
         if (isDying) return;
         isDying = true;
         hidden = false;
+        currentCabinet = null;
         deathRoutine = StartCoroutine(DeathSequence(killer));
     }
 
@@ -337,7 +389,7 @@ public class PlayerController : MonoBehaviour
     {
         float elapsed = 0f;
         Vector3 lookTarget = killer != null ? killer.position + Vector3.up * 1.55f : transform.position + transform.forward;
-        while (elapsed < 0.75f)
+        while (elapsed < 1.35f)
         {
             elapsed += Time.deltaTime;
             if (playerCamera != null)

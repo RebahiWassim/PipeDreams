@@ -1,0 +1,744 @@
+\documentclass[11pt,a4paper]{article}
+
+% -----------------------------------------------------------------------------
+% Packages
+% -----------------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+% -----------------------------------------------------------------------------
+% Styling & Macros
+% -----------------------------------------------------------------------------
+\definecolor{accent}{RGB}{42,74,56}
+\definecolor{codebg}{RGB}{244,246,244}
+\definecolor{muted}{RGB}{90,98,92}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlist[itemize]{topsep=3pt,itemsep=3pt,leftmargin=1.4em}
+\setlist[description]{topsep=4pt,itemsep=5pt,leftmargin=1.2em,style=nextline}
+
+\titleformat{\section}{\Large\bfseries\color{accent}}{\thesection.}{0.6em}{}[\titlerule]
+\titleformat{\subsection}{\large\bfseries\color{accent!85!black}}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{black}}{\thesubsubsection}{0.5em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\textcolor{muted}{Level 2: Pipe Dreams --- C\# Scripts \& Functions Reference}}
+\rhead{\small\textcolor{muted}{S9 Conception Jeux Vid\'eo}}
+\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\fn}[2]{\item[\texttt{#1}] \hfill \emph{\textcolor{muted}{#2}}\\}
+
+% -----------------------------------------------------------------------------
+% Title
+% -----------------------------------------------------------------------------
+\title{%
+    \vspace{-1.0cm}
+    {\LARGE\bfseries\color{accent} Level 2: Pipe Dreams}\\[0.4em]
+    {\Large Technical Report: C\# Script Architecture \& Function Reference}\\[0.3em]
+    {\normalsize Unity 6 (6000.3.28f1) --- Universal Render Pipeline (URP)}
+}
+\author{S9 --- Conception Jeux Vid\'eo}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+% =============================================================================
+% 1. ARCHITECTURAL OVERVIEW
+% =============================================================================
+\section{Project Script Overview}
+
+\textbf{Level 2: Pipe Dreams} is a first-person Backrooms survival horror game built in Unity 6 (URP). Its entire runtime logic and procedural scene assembly are implemented across \textbf{9 C\# script files} (\textbf{8 runtime scripts} in \code{Assets/Game/Scripts/} and \textbf{1 editor builder script} in \code{Assets/Game/Editor/}), adhering strictly to Unity's one-\code{MonoBehaviour}-per-file serialization rule.
+
+\begin{longtable}{@{}p{4.3cm}p{2.3cm}p{9.2cm}@{}}
+\toprule
+\textbf{Script File} & \textbf{Scope} & \textbf{Primary Purpose} \\
+\midrule
+\endhead
+\code{GameManager.cs} & Runtime & Singleton game-state controller, VHS main menu + looping title-screen theme music, intro/ending video cutscenes, 11-book progress, 3-strike catch penalty, JSON checkpoint save/load, \code{PlayerPrefs} settings, minimap, and all IMGUI HUD/overlays. \\
+\addlinespace
+\code{PlayerController.cs} & Runtime & First-person \code{CharacterController} movement (walk, sprint, crouch, jump, stamina/exhaustion), concrete footstep audio, mouse look, head-bob, rechargeable flashlight with low-battery flicker, 3-tier \code{[E]} interaction detection, cabinet hiding tracking, and jumpscare death camera sequence. \\
+\addlinespace
+\code{Interactable.cs} & Runtime & Abstract base \code{MonoBehaviour} contract shared by all world objects that the player can target and trigger with \code{[E]}. \\
+\addlinespace
+\code{BookPickup.cs} & Runtime & Collectible book (\code{0..10}); handles idle vertical bobbing, hides visual/collider on pickup, and notifies \code{GameManager} to increment progress and auto-save. \\
+\addlinespace
+\code{ExitDoor.cs} & Runtime & Final escape airlock door; stays locked (red light) until all 11 books are collected, turns green when unlocked, swings open on \code{[E]}, and triggers victory/ending cutscene. \\
+\addlinespace
+\code{CabinetController.cs} & Runtime & Interactive hiding cabinet with hinged door; tracks whether the player is inside its trigger bounds with the door closed to conceal them, and supports forced chaser breach (\code{ForceOpenByChaser}) with 3D metallic slam audio. \\
+\addlinespace
+\code{SawRunnerAI.cs} & Runtime & \code{NavMeshAgent} chaser state machine (\code{Patrol} vs.\ \code{Chase}/search), line-of-sight \& proximity detection, Granny-style cabinet breach when witnessing the player enter a cabinet, 3D spatialized boot footsteps, shrinking search-radius pressure per collected book, player catch check, and \code{Animator} parameter synchronization. \\
+\addlinespace
+\code{MonsterArmSwing.cs} & Runtime & Procedural \code{LateUpdate} upper-arm swing layered onto the Saw Runner skeleton because the imported GLB walk clip lacks upper-arm animation channels. \\
+\addlinespace
+\code{BackroomsGameBuilder.cs} & Editor & Procedural scene and standalone player builder; imports GLBs, calibrates URP materials, extracts books/doors, builds colliders, bakes NavMesh and minimap schema, spawns lights/entities/cabinets/menu backdrop, wires audio assets, verifies invariants, and compiles the Windows executable. \\
+\bottomrule
+\end{longtable}
+
+\newpage
+
+% =============================================================================
+% 2. RUNTIME SCRIPTS
+% =============================================================================
+\section{Runtime Scripts (\texttt{Assets/Game/Scripts/})}
+
+% -----------------------------------------------------------------------------
+% 2.1 GameManager.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{GameManager.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/GameManager.cs}\\
+\textbf{Class:} \code{public class GameManager : MonoBehaviour}\\
+\textbf{Nested Types:}
+\begin{itemize}
+    \item \code{enum GameState \{ MainMenu, IntroCutscene, EndingCutscene, Playing, Paused, GameOver, Victory \}} --- Enumerates every high-level state of the game loop.
+    \item \code{class CheckpointData} --- Serializable DTO storing player position (\code{px}, \code{py}, \code{pz}), look angle (\code{yaw}), \code{elapsedTime}, \code{flashlightBattery}, \code{collectedBooks[]} flags, and \code{doorUnlocked} for JSON persistence.
+\end{itemize}
+\textbf{Purpose:} Central singleton orchestrating state transitions, looping VHS main-menu theme music (\code{level2\_title\_screen\_theme.wav}), cutscene playback (\code{VideoPlayer} + \code{AudioSource} + \code{RenderTexture}), single-\code{AudioListener} enforcement, 11-book objective tracking, 3-strike checkpoint deletion on repeated catches, \code{PlayerPrefs} user settings, top-right NavMesh minimap projection, and the entire VHS-styled IMGUI user interface.
+
+\subsubsection*{Properties}
+\begin{itemize}
+    \item \code{Instance} (\code{static GameManager}) --- Global singleton reference initialized in \code{Awake()}.
+    \item \code{CurrentState} (\code{GameState}) --- Read-only accessor for the active \code{state}.
+    \item \code{IsPlaying} (\code{bool}) --- Returns \code{true} only when \code{state == GameState.Playing}.
+    \item \code{CollectedBooks} (\code{int}) --- Current count of collected books (\code{0..11}).
+    \item \code{CheckpointPath} (\code{string}) --- Full filesystem path to \code{Application.persistentDataPath/checkpoint.json}.
+\end{itemize}
+
+\subsubsection*{Functions}
+\begin{description}
+    \fn{void Awake()}{Lifecycle initialization}
+    Assigns \code{Instance = this}, loads saved user settings from \code{PlayerPrefs} via \code{LoadSettings()}, and caches whether a checkpoint file exists on disk via \code{RefreshCheckpointFlag()}.
+
+    \fn{void Start()}{Scene reference discovery \& startup}
+    Auto-discovers \code{PlayerController}, \code{SawRunnerAI}, \code{ExitDoor}, all \code{BookPickup} instances, and all \code{CabinetController} instances if any inspector reference is null. Sorts the \code{books} array by \code{bookIndex} (\code{0..10}), allocates \code{collectedFlags}, and transitions into the main menu via \code{EnterMainMenu()}.
+
+    \fn{void Update()}{Per-frame input \& state loop}
+    Updates the toast notification timer using unscaled time, then branches by \code{state}:
+    \begin{itemize}
+        \item \code{IntroCutscene} / \code{EndingCutscene}: finishes playback when the video ends or when \code{Space}, \code{Escape}, or \code{Return} is pressed.
+        \item \code{Playing}: increments \code{elapsedTime}, triggers manual save on \code{F5}, and pauses on \code{Escape}.
+        \item \code{Paused}: closes the settings sub-panel or resumes gameplay on \code{Escape}.
+        \item \code{MainMenu}: handles keyboard navigation (\code{W}/\code{S} or Up/Down arrows) and activates the highlighted option on \code{Return}/\code{Space}.
+    \end{itemize}
+
+    \fn{public bool HasCheckpoint()}{Save availability query}
+    Returns the cached boolean \code{hasCheckpointCache} indicating whether \code{checkpoint.json} exists so IMGUI does not hit the filesystem every frame.
+
+    \fn{void RefreshCheckpointFlag()}{Filesystem cache update}
+    Checks \code{File.Exists(CheckpointPath)} and stores the result in \code{hasCheckpointCache}.
+
+    \fn{void EnterMainMenu()}{Transition to VHS Main Menu}
+    Stops any running cutscene, sets \code{state = GameState.MainMenu}, restores \code{Time.timeScale = 1f}, unlocks and shows the cursor, enables \code{menuCamera} while disabling \code{playerCamera}, switches audio listening to the menu camera, starts looping the title-screen music via \code{UpdateMenuMusic(true)}, resets the exit door, disables \code{SawRunnerAI}, and warps the Saw Runner onto \code{menuMonsterSpot} so he poses in the background corridor.
+
+    \fn{public void StartNewGame()}{Initialize a fresh run}
+    Deletes any existing \code{checkpoint.json}, resets book counters/flags, \code{elapsedTime}, and \code{catchCount = 0}, resets all books/cabinets/exit door via \code{ResetWorldEntities(false)}, places the player at \code{playerSpawn} with full battery, and launches \code{StartIntroCutscene()} (or begins gameplay directly if no intro clip is assigned).
+
+    \fn{void StartIntroCutscene()}{Intro video wrapper}
+    Calls \code{StartVideoCutscene(introCutscene, false)}.
+
+    \fn{void StartEndingCutscene()}{Ending video wrapper}
+    Calls \code{StartVideoCutscene(endingCutscene, true)}.
+
+    \fn{void StartVideoCutscene(VideoClip clip, bool isEnding)}{Shared video cutscene initializer}
+    Cleans up any prior playback, stops menu music via \code{UpdateMenuMusic(false)}, sets \code{state} to \code{IntroCutscene} or \code{EndingCutscene}, toggles the active camera/listener (menu camera for intro, player camera for ending), pauses \code{SawRunnerAI}, creates a clamped \code{RenderTexture}, configures \code{AudioSource} and \code{VideoPlayer} (routing track 0 audio when \code{clip.audioTrackCount > 0}), rewinds with \code{Stop()} before \code{Prepare()} to prevent black-screen replay bugs, and binds \code{OnCutscenePrepared} / \code{OnCutsceneEnded} callbacks.
+
+    \fn{void OnCutscenePrepared(VideoPlayer vp)}{Video prepare callback}
+    Verifies the game is still in a cutscene state, re-confirms audio track binding and \code{masterVolume}, and calls \code{vp.Play()}.
+
+    \fn{void OnCutsceneEnded(VideoPlayer vp)}{Video completion callback}
+    Sets \code{cutsceneFinishedPending = true} when \code{loopPointReached} fires so \code{Update()} cleanly exits the cutscene on the main thread.
+
+    \fn{void FinishVideoCutscene()}{Shared cutscene exit}
+    Stops video/audio resources and branches to \code{EnterVictoryOverlay()} if \code{cutsceneIsEnding} was true, or \code{FinishIntroCutscene()} otherwise.
+
+    \fn{void FinishIntroCutscene()}{Transition from intro video to gameplay}
+    Stops cutscene playback, activates gameplay cameras and Saw Runner patrol at \code{sawRunnerSpawn} via \code{BeginGameplayCameraAndAI()}, and displays the opening objective toast.
+
+    \fn{void StopCutscenePlayback()}{Video \& RenderTexture cleanup}
+    Unsubscribes \code{VideoPlayer} events, stops both \code{videoPlayer} and \code{videoAudio}, detaches \code{targetTexture}, and releases/destroys \code{videoRT}.
+
+    \fn{void EnsureActiveAudioListener(bool gameplayActive)}{Single-AudioListener guard}
+    Applies \code{masterVolume}, guarantees \code{menuCamera} has an \code{AudioListener} when needed, and enables exactly one listener (\code{playerCamera} during gameplay/ending cutscene, \code{menuCamera} otherwise) to prevent Unity duplicate-listener warnings.
+
+    \fn{void UpdateMenuMusic(bool shouldPlay)}{Menu theme music controller}
+    Lazily creates and configures a 2D looping \code{AudioSource} (\code{menuMusicSource}, \code{ignoreListenerPause = true}) playing \code{menuMusic} at \code{menuMusicVolume}; starts playback in \code{EnterMainMenu()} and stops playback when transitioning into cutscenes, gameplay, \code{GameOver}, or \code{Victory}.
+
+    \fn{public void ContinueFromCheckpoint()}{Load saved run from JSON}
+    Reads and deserializes \code{checkpoint.json} (falling back to \code{StartNewGame()} if missing or corrupt), restores \code{collectedFlags}, \code{collectedCount}, \code{elapsedTime}, and door unlock state, resets world props accordingly, teleports the player to their saved coordinates/yaw/battery, picks a safe NavMesh spawn at least \code{20m} away for the Saw Runner via \code{FindSafeMonsterPosition()}, starts gameplay, and reapplies book search pressure via \code{sawRunner.ApplyBookPressure()}.
+
+    \fn{void ResetWorldEntities(bool doorUnlocked)}{World prop state reset}
+    Iterates through all \code{books} (calling \code{ResetBook} based on \code{collectedFlags}), closes/clears all \code{cabinets} via \code{ResetCabinet()}, and resets \code{exitDoor} with \code{doorUnlocked}.
+
+    \fn{void BeginGameplayCameraAndAI(Vector3 monsterPos, Quaternion monsterRot)}{Activate Playing state}
+    Sets \code{state = GameState.Playing}, locks and hides the cursor, disables \code{menuCamera}, enables \code{playerCamera} with \code{playerFov}, switches the active \code{AudioListener}, stops menu music via \code{UpdateMenuMusic(false)}, enables \code{SawRunnerAI}, and starts its patrol from \code{monsterPos}.
+
+    \fn{Vector3 FindSafeMonsterPosition(Vector3 avoidPos, float minDistance)}{Safe chaser respawn solver}
+    Samples up to 40 random points inside \code{sawRunner.patrolBounds} looking for a connected NavMesh position at least \code{minDistance} away from \code{avoidPos}. If none succeed, evaluates known landmarks (\code{playerSpawn}, \code{sawRunnerSpawn}, \code{exitDoor}, and all \code{books}) using local helper \code{Consider(Vector3 p)} and returns the farthest reachable NavMesh point.
+
+    \fn{public void SaveCheckpoint()}{Persist run state to JSON}
+    Snapshots player position, yaw, \code{elapsedTime}, \code{flashlightBattery}, cloned \code{collectedFlags}, and \code{doorUnlocked} into \code{CheckpointData}, writes pretty-printed JSON to \code{CheckpointPath}, updates \code{hasCheckpointCache = true}, and shows a confirmation toast.
+
+    \fn{public void CollectBook(int bookIndex)}{Book pickup handler}
+    Marks \code{collectedFlags[bookIndex] = true} (ignoring duplicates), increments \code{collectedCount} up to 11, tightens the chaser's patrol zone around the player via \code{sawRunner.ApplyBookPressure()}, unlocks \code{exitDoor} when \code{collectedCount >= 11}, and auto-saves a checkpoint.
+
+    \fn{public void SetPrompt(string text)}{Interaction prompt setter}
+    Updates \code{currentPrompt} displayed below the center crosshair.
+
+    \fn{public void ShowToast(string message)}{Temporary HUD banner}
+    Sets \code{toastMessage} and starts a 3.0-second unscaled countdown timer.
+
+    \fn{void TogglePause(bool pause)}{Pause / resume toggle}
+    Switches between \code{Paused} (\code{Time.timeScale = 0f}, unlocked cursor) and \code{Playing} (\code{Time.timeScale = 1f}, locked cursor) and closes any open settings sub-menu.
+
+    \fn{public void GameOver()}{Player caught handler (3-strike rule)}
+    Transitions from \code{Playing} to \code{GameOver}, stops menu music, increments \code{catchCount}, freezes \code{Time.timeScale = 0f}, unlocks the cursor, disables \code{SawRunnerAI}, and---on the 3rd catch (\code{catchCount >= maxCatches})---deletes \code{checkpoint.json} so the run must restart from scratch.
+
+    \fn{public void TriggerVictory()}{Escape completion trigger}
+    Called when \code{ExitDoor} swings open during \code{Playing}; disables \code{SawRunnerAI} and plays \code{StartEndingCutscene()} if assigned, or jumps straight to \code{EnterVictoryOverlay()}.
+
+    \fn{void EnterVictoryOverlay()}{Show final victory screen}
+    Sets \code{state = GameState.Victory}, stops menu music, pauses \code{Time.timeScale = 0f}, unlocks the cursor, and keeps \code{SawRunnerAI} disabled.
+
+    \fn{void QuitGame()}{Exit application}
+    Stops Play Mode inside the Unity Editor or calls \code{Application.Quit()} in standalone builds.
+
+    \fn{void LoadSettings()}{Read user preferences}
+    Loads \code{mouseSensitivity}, \code{playerFov}, \code{masterVolume}, and \code{invertY} from \code{PlayerPrefs} (\code{HW\_Sens}, \code{HW\_FOV}, \code{HW\_Vol}, \code{HW\_InvY}) and applies \code{AudioListener.volume}.
+
+    \fn{void SaveSettings()}{Write user preferences}
+    Writes sensitivity, FOV, volume, and Y-inversion back to \code{PlayerPrefs}, calls \code{PlayerPrefs.Save()}, and updates \code{AudioListener.volume}.
+
+    \fn{void ActivateMenuOption(int idx)}{Main menu command dispatcher}
+    Executes main menu item \code{0} (\code{StartNewGame}), \code{1} (\code{ContinueFromCheckpoint} if available), \code{2} (open settings), or \code{3} (\code{QuitGame}).
+
+    \fn{void EnsureGUI()}{Lazy IMGUI resource \& style builder}
+    Creates procedural 1$\times$1 and 64$\times$1 textures (\code{whiteTex}, \code{darkPanelTex}, \code{menuScrimTex}, \code{highlightTex}) and initializes all \code{GUIStyle} definitions (\code{titleStyle}, \code{menuBtnStyle}, \code{menuBtnDisabledStyle}, \code{hudStyle}, \code{hudBoldStyle}, \code{promptStyle}, \code{vhsMonoStyle}, \code{centerTitleStyle}).
+
+    \fn{static Texture2D MakeSolidTex(Color c)}{1$\times$1 color texture helper}
+    Allocates and applies a 1$\times$1 \code{Texture2D} filled with color \code{c}.
+
+    \fn{static Texture2D MakeHorizontalGradientTex(Color left, Color right)}{64$\times$1 gradient helper}
+    Creates a 64$\times$1 horizontal linear-interpolated gradient texture from \code{left} to \code{right} for menu scrims and button selection bars.
+
+    \fn{void OnGUI()}{Master IMGUI render entry point}
+    Applies resolution-independent UI scaling against a 1080p virtual canvas and dispatches drawing to the active state's overlay/HUD methods.
+
+    \fn{void DrawCutsceneOverlay(float vw, float vh)}{Fullscreen video renderer}
+    Draws a black letterbox backdrop, renders \code{videoRT} scaled-to-fit, and draws the \code{[SPACE] Skip Cutscene} hint and clickable \code{SKIP} button.
+
+    \fn{void DrawVHSFrame(float vw, float vh, bool isMenu, float battery01)}{Camcorder viewfinder overlay}
+    Draws the four white corner brackets, pulsing red \code{REC} indicator, \code{>>} marker, bottom-left \code{H:MM:SS} timecode, and bottom-right dynamic flashlight battery icon.
+
+    \fn{void DrawMinimap(float vw, float vh)}{Top-right NavMesh minimap HUD}
+    Renders the framed minimap box, draws the baked \code{minimapSchema} texture, converts 3D world coordinates to 2D minimap UV space via local helper \code{ToMap(Vector3 world)}, plots the red/green Exit Door marker, and draws a rotated directional indicator at the player's position and \code{Yaw}.
+
+    \fn{void DrawMainMenu(float vw, float vh)}{VHS title screen UI}
+    Draws the dark charcoal-olive left-side gradient scrim (\code{menuScrimTex}), the \code{LEVEL 2: PIPE DREAMS} title, and the four interactive menu rows (\code{NEW GAME}, \code{CONTINUE}, \code{SETTINGS}, \code{QUIT}) with mouse hover, accent bar highlight, and click handling.
+
+    \fn{void DrawPlayingHUD(float vw, float vh)}{In-game survival HUD}
+    Displays the \code{BOOKS: X / 11} counter and objective line, stamina progress bar, control hints, green \code{HIDDEN IN CABINET} indicator when concealed, center crosshair dot, \code{[E]} interaction prompt, and temporary toast messages.
+
+    \fn{void DrawSettingsOverlay(float vw, float vh)}{Settings modal panel}
+    Renders sliders for Mouse Sensitivity (\code{0.5..5.0}), Field of View (\code{60..95}), and Master Volume (\code{0..100\%}), a toggle for Invert Look Y, and a \code{SAVE \& BACK} button.
+
+    \fn{void DrawPauseOverlay(float vw, float vh)}{Pause modal menu}
+    Renders \code{RESUME}, \code{SAVE CHECKPOINT}, \code{SETTINGS}, and \code{MAIN MENU} buttons while paused.
+
+    \fn{void DrawEndOverlay(float vw, float vh, string heading, Color tint, bool isGameOver)}{Game Over \& Victory screen}
+    Renders the full-screen tinted summary header (including strike count \code{Caught X/3} or \code{CHECKPOINTS DESTROYED}), run statistics (books collected and elapsed time), and action buttons (\code{CONTINUE CHECKPOINT} if still eligible, \code{NEW GAME}, and \code{MAIN MENU}).
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.2 PlayerController.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{PlayerController.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/PlayerController.cs}\\
+\textbf{Class:} \code{public class PlayerController : MonoBehaviour} (\code{[RequireComponent(typeof(CharacterController))]})\\
+\textbf{Purpose:} Controls first-person player locomotion, stance-adaptive concrete footstep audio (\code{player\_step\_01..04.wav}), stamina \& exhaustion recovery, crouching with overhead clearance checks, camera head-bob and strafe tilt, battery-powered flashlight simulation, forgiving 3-stage \code{[E]} object interaction, active cabinet concealment tracking, and the jumpscare camera-lock death coroutine.
+
+\subsubsection*{Properties}
+\begin{itemize}
+    \item \code{IsHidden} (\code{bool}) --- True while concealed inside a closed \code{CabinetController}; prevents \code{SawRunnerAI} from seeing or catching the player unless he witnessed the entry.
+    \item \code{CurrentCabinet} (\code{CabinetController}) --- Reference to the cabinet currently concealing the player (or \code{null} when not hidden).
+    \item \code{IsSprinting} (\code{bool}) --- True when actively sprinting.
+    \item \code{IsDying} (\code{bool}) --- True during the jumpscare death camera sequence.
+    \item \code{Stamina01} (\code{float}) --- Normalized stamina ratio in \code{[0, 1]} for the HUD bar.
+    \item \code{Battery01} (\code{float}) --- Normalized flashlight battery ratio in \code{[0, 1]} for the VHS battery icon.
+    \item \code{Yaw} (\code{float}) --- Current horizontal world facing angle (\code{transform.eulerAngles.y}).
+\end{itemize}
+
+\subsubsection*{Functions}
+\begin{description}
+    \fn{void Awake()}{Component \& audio source setup}
+    Caches the \code{CharacterController}, finds the child \code{Camera} if unassigned, records initial \code{flashlight.intensity} as \code{baseFlashlightIntensity}, and ensures a 2D non-looping \code{AudioSource} (\code{footstepSource}, \code{spatialBlend = 0f}) is attached.
+
+    \fn{void Update()}{Per-frame player tick}
+    Exits early unless \code{GameManager.Instance.IsPlaying} and \code{!isDying}. Re-locks the mouse cursor on left-click if unlocked; otherwise runs \code{HandleMouseLook()}, \code{HandleMovement()}, \code{HandleFlashlight()}, and \code{HandleInteraction()}.
+
+    \fn{void HandleMouseLook(GameManager gm)}{Yaw/pitch look \& FOV sync}
+    Rotates the player body horizontally by \code{Mouse X * mouseSensitivity}, clamps vertical camera \code{pitch} to \code{[-80\textdegree, 75\textdegree]} (honoring \code{invertY}), and smoothly interpolates \code{playerCamera.fieldOfView} toward \code{gm.playerFov}.
+
+    \fn{void HandleMovement()}{Locomotion, crouch, stamina, jump, head-bob \& footsteps}
+    Evaluates crouch input (\code{LeftControl}/\code{C}) and forces crouch to stay active if an upward raycast detects low overhead geometry. Processes WASD input, drains \code{stamina} while sprinting (\code{5.2 m/s}) until exhaustion (\code{2.1 m/s}, recovering once stamina reaches \code{25}), applies jump impulse (\code{Space}) and gravity through \code{CharacterController.Move()}, smoothly resizes capsule height (\code{1.8m} standing vs.\ \code{1.15m} crouched), drives procedural sinusoidal camera head-bob and roll tilt, and calls \code{HandleFootsteps()}.
+
+    \fn{void HandleFootsteps(bool groundedMoving)}{Concrete shoe footstep player}
+    Ticks down \code{stepTimer} whenever grounded and moving, selecting non-repeating concrete shoe clips from \code{footstepClips} with neutral pitch jitter (\code{0.96..1.05}) and stance-specific cadence and volume: crouch (\code{0.68s}, \code{vol = 0.20}), walk (\code{0.48s}, \code{vol = 0.45}), and sprint (\code{0.31s}, \code{vol = 0.68}).
+
+    \fn{void HandleFlashlight()}{Flashlight toggle, battery drain/recharge \& flicker}
+    Toggles \code{flashlightOn} on \code{[F]} (requiring \code{> 2\%} charge to turn back on), drains battery at \code{0.65/s} while active, recharges at \code{3.5/s} while switched off, flickers intensity randomly when battery drops below \code{18\%}, and smoothly slerps the spotlight rotation toward \code{playerCamera} for subtle hand lag.
+
+    \fn{void HandleInteraction(GameManager gm)}{3-tier \code{[E]} target detection \& trigger}
+    Finds the best \code{Interactable} within \code{interactRange} (\code{3.2m}) using three progressive checks:
+    \begin{enumerate}
+        \item Exact center-screen \code{Physics.Raycast}.
+        \item Forgiving \code{0.32m}-radius \code{Physics.SphereCastAll} selecting the closest unobstructed hit.
+        \item \code{Physics.OverlapSphere} proximity cone (\code{<= 60\textdegree} from look vector) so low books on crates/tables remain easy to pick up when standing beside them.
+    \end{enumerate}
+    Updates \code{gm.SetPrompt("[E] " + target.Prompt)} and invokes \code{target.Interact(this)} when \code{E} is pressed.
+
+    \fn{static bool IsSightBlockedToInteractable(Vector3 origin, Collider col, Interactable cand, int mask)}{Occlusion guard}
+    Linecasts from the camera to \code{col.bounds.center} to ensure walls or closed doors block interaction through solid geometry.
+
+    \fn{public void SetHidden(bool value, CabinetController cabinet = null)}{Concealment \& cabinet reference setter}
+    Updates \code{hidden = value} and stores \code{currentCabinet = value ? cabinet : null}, called by \code{CabinetController} as the player enters/exits or closes/opens/breaches a cabinet.
+
+    \fn{public void Teleport(Vector3 position, float yaw)}{Safe CharacterController warp}
+    Temporarily disables \code{CharacterController}, sets world position and yaw rotation, zeroes \code{pitch} and \code{verticalSpeed}, resets camera local rotation, and re-enables \code{CharacterController}.
+
+    \fn{public void CancelDeath()}{Abort active death sequence}
+    Stops \code{deathRoutine} if running and clears \code{isDying}, \code{hidden}, and \code{currentCabinet}.
+
+    \fn{public void ResetForRun(Vector3 position, float yaw, float battery)}{Full player state reset}
+    Calls \code{CancelDeath()}, restores full stamina, resets crouch/sprint/exhaustion flags and \code{stepTimer}, clamps and sets \code{flashlightBattery}, restores standing capsule dimensions, and teleports to \code{(position, yaw)}.
+
+    \fn{public void TriggerDeath(Transform killer)}{Start jumpscare catch sequence}
+    Marks \code{isDying = true}, clears \code{hidden} and \code{currentCabinet}, and starts the \code{DeathSequence(killer)} coroutine.
+
+    \fn{IEnumerator DeathSequence(Transform killer)}{Jumpscare camera whip coroutine}
+    Smoothly rotates \code{playerCamera} over \code{0.75s} to lock onto the Saw Runner's head/upper chest (\code{killer.position + 1.55m up}), then invokes \code{GameManager.Instance.GameOver()}.
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.3 Interactable.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{Interactable.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/Interactable.cs}\\
+\textbf{Class:} \code{public abstract class Interactable : MonoBehaviour}\\
+\textbf{Purpose:} Minimal polymorphic base class implemented by every interactive prop in Level 2 (\code{BookPickup}, \code{ExitDoor}, and \code{CabinetController}) so \code{PlayerController.HandleInteraction()} can query prompts and trigger actions uniformly.
+
+\subsubsection*{Properties \& Functions}
+\begin{description}
+    \fn{public virtual string Prompt}{HUD prompt label}
+    Returns the default \code{prompt} string (overridden dynamically by subclasses to show book counts, lock status, or open/close state).
+
+    \fn{public abstract void Interact(PlayerController player)}{Interaction callback}
+    Invoked when the player presses \code{[E]} while targeting this object.
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.4 BookPickup.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{BookPickup.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/BookPickup.cs}\\
+\textbf{Class:} \code{public class BookPickup : Interactable}\\
+\textbf{Purpose:} Represents one of the 11 collectible ritual books (\code{bookIndex} \code{0..10}) extracted from the level GLB. Animates a subtle floating bob while uncollected and hides itself upon collection while notifying \code{GameManager}.
+
+\subsubsection*{Properties \& Functions}
+\begin{description}
+    \fn{public bool IsCollected}{Collection state}
+    Read-only flag indicating whether this book has already been picked up in the active run.
+
+    \fn{public override string Prompt}{Dynamic pickup prompt}
+    Returns \code{"Pick up Book (X/11)"} reflecting \code{GameManager.Instance.CollectedBooks}.
+
+    \fn{void Awake()}{Initialization}
+    Sets default \code{prompt} text and calls \code{CacheRefs()}.
+
+    \fn{void CacheRefs()}{Lazy child/collider binding}
+    Idempotently resolves \code{visualRoot} (defaulting to child 0), stores its rest local position \code{baseVisualLocalPos}, and caches \code{pickupCollider}.
+
+    \fn{void Update()}{Idle vertical bobbing}
+    When uncollected, offsets \code{visualRoot.localPosition.y} by a phase-shifted sine wave (\code{bobAmplitude = 0.025m}) so nearby books hover visibly on crates and tables.
+
+    \fn{public override void Interact(PlayerController player)}{Collect book action}
+    Marks \code{collected = true}, deactivates \code{visualRoot.gameObject}, disables \code{pickupCollider}, and calls \code{GameManager.Instance.CollectBook(bookIndex)}.
+
+    \fn{public void ResetBook(bool isCollected)}{Restore book state for new game or checkpoint}
+    Sets \code{collected = isCollected}, restores \code{visualRoot.localPosition} to \code{baseVisualLocalPos}, and toggles both the visual GameObject and collider to \code{!isCollected}.
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.5 ExitDoor.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{ExitDoor.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/ExitDoor.cs}\\
+\textbf{Class:} \code{public class ExitDoor : Interactable}\\
+\textbf{Purpose:} Controls the hinged final airlock door (\code{ExitDoor\_End}). Keeps the exit locked with a red beacon until all 11 books are collected, switches its status light and emissive mesh to green once unlocked, animates the door hinge open on \code{[E]}, and triggers game victory once swung 65\% open.
+
+\subsubsection*{Properties \& Functions}
+\begin{description}
+    \fn{public override string Prompt}{Context-sensitive door prompt}
+    Returns \code{"Exit Open"} if already opened, \code{"Locked --- Need 11 Books (X/11)"} while locked, or \code{"Open Exit Door"} once unlocked.
+
+    \fn{void Awake()}{Hinge \& indicator setup}
+    Defaults \code{hinge} to \code{transform} if unassigned and applies initial red/green beacon colors via \code{ApplyVisualStatus()}.
+
+    \fn{void Update()}{Door swing animation \& victory trigger}
+    Rotates \code{hinge.localRotation} smoothly toward \code{openAngle} (or \code{0\textdegree}) at \code{openSpeed} (\code{160\textdegree/s}). Once \code{isOpen} and \code{|currentAngle| >= 0.65 * |openAngle|}, sets \code{victoryTriggered = true} and calls \code{GameManager.Instance.TriggerVictory()}.
+
+    \fn{public override void Interact(PlayerController player)}{Door interaction handler}
+    If locked, displays a toast telling the player how many books remain; if unlocked and closed, sets \code{isOpen = true} and shows \code{"Escaping Level 2..."}.
+
+    \fn{public void SetUnlocked(bool unlocked)}{Unlock state setter}
+    Updates \code{isUnlocked} and refreshes beacon lighting via \code{ApplyVisualStatus()}.
+
+    \fn{public void ResetDoor(bool unlocked)}{Reset door for menu/new run/checkpoint}
+    Sets \code{isUnlocked = unlocked}, closes the door immediately (\code{isOpen = false}, \code{currentAngle = 0f}, identity rotation), clears \code{victoryTriggered}, and updates visual indicators.
+
+    \fn{void ApplyVisualStatus()}{Red/green beacon updater}
+    Picks green \code{(0.18, 0.95, 0.35)} when unlocked or red \code{(0.95, 0.16, 0.14)} when locked, applies it to \code{statusLight.color}, and updates base and emissive color properties (\code{\_BaseColor}, \code{baseColorFactor}, \code{\_EmissionColor}, \code{emissiveFactor}) on \code{statusIndicatorRenderer}.
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.6 CabinetController.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{CabinetController.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/CabinetController.cs}\\
+\textbf{Class:} \code{public class CabinetController : Interactable}\\
+\textbf{Purpose:} Controls the six procedural metal hiding cabinets scattered across the labyrinth. Smoothly swings the cabinet door open/closed on \code{[E]}, evaluates whether the player's torso lies inside \code{interiorTrigger} while the door is nearly shut (\code{|currentAngle| < 15\textdegree}) to toggle \code{PlayerController.SetHidden()}, and lets the Saw Runner violently yank the door open if he saw the player enter.
+
+\subsubsection*{Properties \& Functions}
+\begin{description}
+    \fn{public bool IsPlayerInside}{Interior occupancy query}
+    True whenever the player's torso lies inside \code{interiorTrigger} (even while the door is still closing).
+
+    \fn{public Vector3 FrontStandPosition}{Chaser breach waypoint}
+    World position \code{1.05m} directly in front of the cabinet doorway (\code{transform.position + transform.forward * 1.05f}) where \code{SawRunnerAI} navigates to yank the door open.
+
+    \fn{public override string Prompt}{Open/close prompt}
+    Returns \code{"Close Cabinet"} when open or \code{"Open Cabinet"} when closed.
+
+    \fn{void Awake()}{Initialization}
+    Defaults \code{doorHinge} to \code{transform} if null and syncs \code{prompt} via \code{UpdatePrompt()}.
+
+    \fn{void Update()}{Door swing \& player concealment check}
+    Advances \code{currentAngle} toward \code{openAngle} (\code{-105\textdegree}) or \code{0\textdegree} at \code{280\textdegree/s} and rotates \code{doorHinge}. Transforms the player's chest position (\code{+0.9m up}) into \code{interiorTrigger} local space to test AABB containment, clears concealment immediately if the player steps out, and calls \code{insidePlayer.SetHidden(concealed, concealed ? this : null)} whenever concealment changes.
+
+    \fn{public override void Interact(PlayerController player)}{Toggle door}
+    Flips \code{isOpen = !isOpen} and refreshes the prompt label.
+
+    \fn{public void ForceOpenByChaser()}{Granny-style chaser cabinet breach}
+    Called by \code{SawRunnerAI} upon reaching \code{FrontStandPosition} after witnessing the player enter: forces \code{isOpen = true}, updates the prompt, immediately strips player concealment (\code{SetHidden(false, null)}), and plays \code{yankOpenClip} (\code{cabinet\_yank.wav}) through a 3D spatialized \code{AudioSource}.
+
+    \fn{void UpdatePrompt()}{Sync base prompt string}
+    Updates \code{prompt} to match \code{isOpen}.
+
+    \fn{void ClearInsidePlayer()}{Exit concealment cleanup}
+    Resets \code{insidePlayer.SetHidden(false, null)} if previously concealed and clears tracking fields.
+
+    \fn{public void ResetCabinet()}{Reset cabinet to closed state}
+    Forces \code{isOpen = false}, \code{currentAngle = 0f}, resets \code{doorHinge.localRotation}, clears any concealed player reference, and updates the prompt.
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.7 SawRunnerAI.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{SawRunnerAI.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/SawRunnerAI.cs}\\
+\textbf{Class:} \code{public class SawRunnerAI : MonoBehaviour}\\
+\textbf{Nested Types:} \code{enum AIState \{ Patrol, Chase \}}\\
+\textbf{Purpose:} Drives the Saw Runner chaser's autonomous \code{NavMeshAgent} behavior, sight/proximity perception, Granny-style cabinet pursuit \& door breach when he sees the player hide, 3D spatialized concrete leather-shoe footsteps (\code{chaser\_step\_01..04.wav}), 10-second post-sight search memory, progressive book-collection patrol pressure (shrinking his patrol radius from \code{40m} down to \code{10m} around the player as books are collected), lethal catch trigger, and speed-matched \code{Animator} parameters (\code{Speed} and \code{Cycle}).
+
+\subsubsection*{Properties}
+\begin{itemize}
+    \item \code{CurrentState} (\code{AIState}) --- Active AI state (\code{Patrol} or \code{Chase}).
+    \item \code{TimeSinceSeen} (\code{float}) --- Seconds elapsed since the player was last seen during a chase.
+\end{itemize}
+
+\subsubsection*{Functions}
+\begin{description}
+    \fn{void Awake()}{Agent, Animator \& 3D audio initialization}
+    Caches \code{NavMeshAgent} and child \code{Animator}, hashes \code{Speed} and \code{Cycle} float parameters if present on the controller, initializes idle animation values, records \code{lastMeasuredPos}, stops the agent until gameplay starts, configures a 3D spatialized footstep \code{AudioSource} (\code{footstepSource}), and initializes the dedicated voice \code{AudioSource} via \code{EnsureVoiceSource()}.
+
+    \fn{void EnsureVoiceSource()}{Dedicated chaser voice AudioSource setup}
+    Ensures \code{voiceSource} is a distinct \code{AudioSource} separate from \code{footstepSource}, configured for 3D corridor voice projection (\code{spatialBlend = 0.80f}, logarithmic rolloff \code{4.5m..38m}, \code{ignoreListenerPause = true}).
+
+    \fn{public void StopVoice()}{Immediate voice playback stop}
+    Stops any active clip on \code{voiceSource} and restores \code{spatialBlend = 0.80f} when entering the main menu, starting cutscenes, or resetting/warping for a new run.
+
+    \fn{public void SetVoicePaused(bool paused)}{Pause/resume voice sync}
+    Pauses or unpauses \code{voiceSource} when the player toggles the \code{Esc} pause menu.
+
+    \fn{public void SetActiveAI(bool enabled)}{Enable or park the chaser AI}
+    Toggles \code{aiActive}; when enabled, ensures \code{NavMeshAgent} is active, warped onto the NavMesh, and unstopped; when disabled (menu, cutscenes, pause, game over, victory), stops and resets the agent path, clears cabinet pursuit/step accumulators, and parks the animation in idle.
+
+    \fn{public void WarpTo(Vector3 position, Quaternion rotation)}{Safe NavMesh teleport}
+    Stops and disables \code{NavMeshAgent}, sets world transform position/rotation, zeroes \code{stepDistanceAccum}, resets \code{MonsterArmSwing} motion state, re-enables and snaps the agent onto the nearest NavMesh point within \code{8m}, and parks the animation.
+
+    \fn{public void ResetToPatrol(Vector3 position, Quaternion rotation)}{Full patrol state reset}
+    Resets \code{state = AIState.Patrol}, zeroes all sight/wait/stall/search/repath/cabinet/step timers and clears \code{targetCabinet}, clears book pressure via \code{ResetBookPressure()}, warps to \code{(position, rotation)}, and picks an initial patrol destination if active.
+
+    \fn{public void ApplyBookPressure(Vector3 aroundPlayer, int collectedBooks)}{Shrinking patrol zone per book}
+    Called on every book pickup: interpolates \code{searchRadius} linearly from \code{maxSearchRadius} (\code{40m}) down to \code{minSearchRadius} (\code{10m}) across \code{1..11} books, snaps \code{searchCenter} onto the NavMesh near \code{aroundPlayer}, and immediately picks a new patrol target inside that zone if currently patrolling.
+
+    \fn{void ResetBookPressure()}{Clear search radius constraint}
+    Resets \code{booksCollected = 0} and \code{searchRadius = 0f} so 0-book patrol roams the full map bounds.
+
+    \fn{void WarpToNearestNavMesh(Vector3 pos)}{NavMesh snap helper}
+    Samples the NavMesh within \code{8m} of \code{pos} and calls \code{agent.Warp(hit.position)}.
+
+    \fn{void ParkAnimation()}{Force idle pose}
+    Sets Animator \code{Speed = 0f} and \code{Cycle = 0.15f}.
+
+    \fn{void Update()}{Main AI perception, cabinet breach, navigation, audio \& catch tick}
+    Guards against inactive states or dying players, measures actual horizontal ground speed from frame-to-frame displacement, tests player visibility via \code{CanSeePlayer(dist)}, refreshes \code{sawPlayerRecentTimer = 1.6f} and switches to \code{Chase} upon sight, runs \code{UpdateCabinetPursuit()} when sight breaks to check for witnessed cabinet hiding, reverts to \code{Patrol} after \code{loseSightSeconds} (\code{10s}) out of sight when not breaching a cabinet, and then calls \code{UpdateNavigation()}, \code{UpdateAnimator()}, \code{UpdateFootsteps()}, and \code{TryCatch()}.
+
+    \fn{void UpdateCabinetPursuit(GameManager gm, float dt)}{Granny-style witnessed cabinet pursuit \& breach}
+    Checks whether the player has entered/closed a hiding cabinet while \code{sawPlayerRecentTimer > 0f} and \code{CanSeeWorldPoint()} has line-of-sight to the cabinet doorway. When witnessed, locks onto \code{targetCabinet}, keeps \code{state = AIState.Chase}, alerts \code{"He saw you enter the cabinet!"}, steers to \code{targetCabinet.FrontStandPosition}, and---upon arriving within \code{1.35m} of the front (or \code{1.95m} of center)---faces the cabinet and calls \code{targetCabinet.ForceOpenByChaser()} to rip the door open and expose the player. Aborts cleanly if the player exits the cabinet early.
+
+    \fn{bool CanSeeWorldPoint(Vector3 worldPoint)}{World-point FOV \& linecast check}
+    Tests whether \code{worldPoint} lies within \code{awarenessRange} and the chaser's FOV cone (or \code{proximitySenseRange}) with an unobstructed linecast from eye height (\code{+1.45m}), ignoring player, chaser, and cabinet colliders.
+
+    \fn{void UpdateFootsteps(float actualSpeed, float dt)}{Distance-driven 3D boot footsteps}
+    Accumulates horizontal travel distance whenever \code{actualSpeed >= 0.35 m/s} and triggers a non-repeating 3D spatialized leather-shoe step clip every \code{stepDistance} (\code{1.35m}) with neutral pitch jitter (\code{0.95..1.05}) and state-scaled volume (\code{0.72} patrol vs.\ \code{0.95} chase/cabinet pursuit).
+
+    \fn{void UpdateNavigation(float dt, bool canSee, float actualSpeed)}{Cabinet breach, chase, search \& patrol steering}
+    \begin{itemize}
+        \item In \code{Chase}: sets high acceleration (\code{16}); if \code{targetCabinet != null}, sprints at \code{chaseSpeed} directly to \code{targetCabinet.FrontStandPosition}; else if \code{canSee} is true, repaths directly to the player every \code{0.2s} at \code{chaseSpeed} (\code{4.5 m/s}, below player's \code{5.2 m/s} sprint); when sight is lost, sprints to \code{lastKnownPos} and then searches random \code{6.5m}-radius NavMesh points around it at \code{searchSpeed} (\code{3.2 m/s}).
+        \item In \code{Patrol}: moves at \code{walkSpeed} (\code{2.1 m/s}), pauses briefly (\code{0.4..1.1s}) upon reaching waypoints or stalling for \code{10s}, and selects new destinations via \code{PickRandomPatrolPoint()}.
+    \end{itemize}
+
+    \fn{void PickRandomPatrolPoint()}{Reachable waypoint selector}
+    When \code{booksCollected > 0}, tries up to 24 random NavMesh points inside the active \code{searchRadius} around \code{searchCenter} with a complete NavMesh path; otherwise (or as fallback) samples up to 18 full-map points inside \code{patrolBounds} preferring targets at least \code{12m} away.
+
+    \fn{void UpdateAnimator(float actualSpeed)}{Speed-matched animation driver}
+    Drives \code{Speed = Clamp01(actualSpeed / 0.4f)} for idle-to-walk blending and scales walk playback cadence via \code{Cycle = Clamp(actualSpeed / clipGroundSpeed, 0.15f, 1.5f)} against \code{5.06 m/s} so footsteps never slide.
+
+    \fn{bool CanSeePlayer(float distance)}{FOV, proximity \& occlusion perception}
+    Returns \code{false} if the player is hidden in a cabinet, dying, or beyond \code{awarenessRange} (\code{35m}). Checks \code{fovAngle} (\code{150\textdegree}) unless within \code{proximitySenseRange} (\code{4.5m}), then verifies unobstructed line-of-sight via \code{HasClearLineToPlayer()}.
+
+    \fn{void PlaySearchingVoice(bool lostSightSearch)}{Case 1: Looking-for-player voice trigger}
+    Plays \code{searchingVoiceClip} (\code{chaser\_voice\_searching.mp3}) in 3D spatial audio when SawRunner loses sight during a chase (\code{>= 1.6s}) or patrols within \code{34m} of the player, setting randomized anti-spam cooldowns.
+
+    \fn{void PlaySpottedVoice(bool interruptSearch)}{Case 2: Player-spotted voice trigger}
+    Interrupts any active searching line and plays \code{spottedVoiceClip} (\code{chaser\_voice\_spotted.mp3}) immediately whenever SawRunner enters \code{Chase}, re-acquires sight of the player, or witnesses the player enter a cabinet.
+
+    \fn{void PlayCaughtVoice()}{Case 3: Player-caught voice trigger}
+    Stops any active voice line, switches \code{voiceSource.spatialBlend = 0f} for full close-up clarity, and plays \code{caughtVoiceClip} (\code{chaser\_voice\_caught.mp3}) across the \code{1.35s} jumpscare camera sequence and \code{GameOver} overlay.
+
+    \fn{void TryCatch(float distance)}{Lethal catch check}
+    If the player is unhidden, alive, within \code{catchRange} (\code{1.45m}), and unobstructed (\code{HasClearLineToPlayer()}), plays \code{PlayCaughtVoice()} and triggers \code{player.TriggerDeath(transform)}.
+
+    \fn{bool HasClearLineToPlayer()}{Eye-to-chest physics linecast}
+    Linecasts from the Saw Runner's eye height (\code{+1.45m}) to the player's upper chest (\code{+1.25m}), returning \code{true} if nothing blocks the ray or if the hit collider belongs to the Saw Runner or Player hierarchies.
+\end{description}
+
+% -----------------------------------------------------------------------------
+% 2.8 MonsterArmSwing.cs
+% -----------------------------------------------------------------------------
+\subsection{\texttt{MonsterArmSwing.cs}}
+
+\textbf{Path:} \code{Assets/Game/Scripts/MonsterArmSwing.cs}\\
+\textbf{Class:} \code{public class MonsterArmSwing : MonoBehaviour}\\
+\textbf{Purpose:} Layers a natural alternating upper-arm swing over the Saw Runner's walk animation in \code{LateUpdate()}, compensating for static upper-arm channels (\code{Bip01 L Arm\_}, \code{Bip01 R Arm\_}) in \code{SawRunner.glb}.
+
+\subsubsection*{Functions}
+\begin{description}
+    \fn{void Awake()}{Skeleton bone lookup}
+    Scans all descendant transforms to cache \code{leftUpperArm} (\code{Bip01 L Arm\_*}) and \code{rightUpperArm} (\code{Bip01 R Arm\_*}), and records initial \code{lastPos}.
+
+    \fn{public void ResetMotion()}{Teleport spike prevention}
+    Resets \code{lastPos = transform.position} and \code{speed = 0f} when the chaser warps so a sudden position jump does not cause a single-frame velocity spike.
+
+    \fn{void LateUpdate()}{Procedural arm oscillation}
+    Measures horizontal ground speed after \code{Animator} evaluation, smooths it with \code{Mathf.Lerp}, computes normalized \code{playback = Clamp01(speed / referenceSpeed)}, advances oscillation \code{phase}, and applies opposite pitch rotations (\code{+swing} left, \code{-swing} right, up to \code{22\textdegree}) around \code{transform.right}.
+\end{description}
+
+\newpage
+
+% =============================================================================
+% 3. EDITOR BUILDER SCRIPT
+% =============================================================================
+\section{Editor Scene \& Build Pipeline (\texttt{Assets/Game/Editor/})}
+
+\subsection{\texttt{BackroomsGameBuilder.cs}}
+
+\textbf{Path:} \code{Assets/Game/Editor/BackroomsGameBuilder.cs}\\
+\textbf{Class:} \code{public static class BackroomsGameBuilder}\\
+\textbf{Purpose:} Single source of truth that procedurally constructs \code{Assets/Game/Scenes/MainScene.unity} from \code{backrooms\_level2\_cutscene\_edition.glb} and \code{SawRunner.glb}, calibrates environment and character URP materials, extracts interactive props, builds colliders, bakes the NavMesh and top-down minimap texture, places lighting/spawns/cabinets/menu camera, validates scene invariants, and compiles the standalone Windows x64 executable (\code{builds/Level 2 Pipe Dreams.exe}).
+
+\subsubsection*{Menu \& CLI Entry Points}
+\begin{description}
+    \fn{public static void Build()}{\code{[MenuItem("Backrooms/Build Game Scene")]}}
+    Creates a clean scene, configures olive-concrete fog and ambient lighting, imports and normalizes the level GLB, removes fake \code{SteamPlumes} geometry, repairs level materials, extracts the 11 books and Exit Door, adds \code{MeshCollider}s, bakes \code{NavMesh\_Level2.asset} and \code{MinimapSchema.png}, places fluorescent/emergency point lights, computes connected NavMesh spawns for the player, chaser, and 6 hiding cabinets, instantiates all entities (with footstep and cabinet-yank audio wired) and the fluorescent-lit menu corridor camera, wires \code{GameManager} (including intro/ending \code{VideoClip}s and \code{level2\_title\_screen\_theme.wav}), saves \code{MainScene.unity}, updates \code{EditorBuildSettings}, and runs \code{VerifyBuild()}.
+
+    \fn{public static void BuildBatch()}{CLI batchmode scene builder}
+    Force-reimports both \code{MapGlbPath} and \code{SawRunnerGlbPath} so \code{glTFast} decodes all embedded textures cleanly, invokes \code{Build()}, and exits Unity with code \code{0} (or logs exceptions and exits with code \code{1}).
+
+    \fn{public static void BuildWindowsPlayer()}{\code{[MenuItem("Backrooms/Build Windows Player")]}}
+    Compiles \code{MainScene.unity} into \code{builds/Level 2 Pipe Dreams.exe} targeting \code{StandaloneWindows64} and throws if \code{BuildResult != Succeeded}.
+
+    \fn{public static void BuildWindowsPlayerBatch()}{CLI batchmode full scene + EXE builder}
+    Force-reimports both GLBs, runs \code{Build()}, compiles the Windows player via \code{BuildWindowsPlayer()}, and exits with status code \code{0} or \code{1}.
+\end{description}
+
+\subsubsection*{Level Import, Material Calibration \& Prop Extraction}
+\begin{description}
+    \fn{static GameObject ImportMapShell(GameObject world, out GameObject instance)}{Level GLB instantiation \& scale normalization}
+    Instantiates and unpacks \code{backrooms\_level2\_cutscene\_edition.glb} under \code{LEVEL 2 MAP}, normalizes unit scale if needed, aligns the floor minimum to \code{y = 0} centered at \code{(0, 0, 0)}, and enables shadow casting/receiving on all renderers.
+
+    \fn{static void RepairCutsceneMaterials(GameObject mapModel)}{Batch map material processor}
+    Iterates every renderer on the level model and replaces raw imported GLB materials with cached, cutscene-calibrated `.mat` assets created by \code{CreateCutsceneAdjustedMaterial()}.
+
+    \fn{static Material CreateCutsceneAdjustedMaterial(Material src)}{Gamma-space URP material calibration}
+    Clamps metallic values (\code{<= 0.25}) so indoor steel does not render pitch-black without reflection probes, enforces matte roughness (\code{>= 0.65}) on concrete/pipes/iron/crates/cabinets, boosts emissive fixture materials (\code{2.6x}), restores linear-authored colors and grungy tints on concrete/pipes/wood, adds subtle self-lit bounce (\code{0.015..0.035}) for dark-corridor readability, and saves \code{Assets/Game/Materials/Level2\_*.mat}.
+
+    \fn{static BookPickup[] ExtractGlbBooks(GameObject world, GameObject mapModel)}{Extract 11 interactive books}
+    Finds \code{CollectibleBook\_01..11\_Cover/Pages/GlowTrim} inside the map GLB, reparents them into standalone \code{BOOK 01..11} GameObjects before static NavMesh baking, attaches a warm \code{BookGlow} point light, \code{BoxCollider}, and configured \code{BookPickup} component, and returns all 11 pickups.
+
+    \fn{static ExitDoor ExtractGlbExitDoor(GameObject world, GameObject mapModel, out Vector3 exitWorldPos)}{Extract hinged final exit door}
+    Reparents \code{ExitDoor\_End} under a calculated edge \code{DoorHinge} pivot inside \code{EXIT DOOR}, ensures a \code{BoxCollider} is present, creates \code{ExitStatusLight} next to \code{ExitLight\_Green}, and attaches/configures \code{ExitDoor}.
+
+    \fn{static Vector3 GetNodeBoundsCenter(GameObject mapModel, string nodeName)}{Landmark floor position lookup}
+    Finds a named child node (such as \code{EntryDoor\_Start}) and returns its bottom-center world coordinate.
+
+    \fn{static void RemoveSteamPlumes(GameObject mapModel)}{Artifact mesh removal}
+    Destroys the translucent \code{SteamPlumes} mesh from the level GLB so it does not appear as fake static light cones around ceiling fixtures.
+
+    \fn{static void AddMeshColliders(GameObject root)}{Static world collision builder}
+    Attaches non-convex \code{MeshCollider}s to every static \code{MeshFilter} in the level geometry.
+\end{description}
+
+\subsubsection*{NavMesh, Minimap \& Lighting Generation}
+\begin{description}
+    \fn{static void BakeNavMesh(GameObject mapRoot)}{Editor NavMesh baker}
+    Adds a \code{NavMeshSurface} collecting render meshes across \code{mapRoot}, calls \code{BuildNavMesh()}, and persists the baked data to \code{Assets/Game/Scenes/NavMesh\_Level2.asset}.
+
+    \fn{static Texture2D BakeMinimapSchema(Bounds mapBounds, int resolution = 1024)}{Top-down minimap rasterizer}
+    Reads \code{NavMesh.CalculateTriangulation()}, rasterizes every walkable triangle onto a 1024$\times$1024 \code{RGBA32} pixel grid over \code{mapBounds}, writes \code{Assets/Game/UI/MinimapSchema.png}, configures crisp uncompressed \code{FilterMode.Point} import settings, and returns the loaded \code{Texture2D}.
+
+    \fn{static bool PointInTriangleXZ(float px, float pz, Vector3 a, Vector3 b, Vector3 c)}{2D half-plane triangle test}
+    Evaluates edge cross-product signs in the XZ plane to test whether pixel center \code{(px, pz)} lies inside a NavMesh triangle.
+
+    \fn{static void AddFixtureLighting(GameObject world, GameObject mapModel, List<Vector3> walkable)}{Procedural corridor lighting}
+    Clusters vertices of \code{FluorescentLights\_Lit} and \code{EmergencyLights\_Red} (\code{5.5m} spacing), deterministically leaves $\sim$34\% of fluorescent clusters and $\sim$22\% of red clusters unlit via \code{IsDarkCluster()} to create tense dark stretches requiring the flashlight, and spawns real Unity point lights (plus fallback fill lights if fixture clusters are sparse).
+
+    \fn{static bool IsDarkCluster(Vector3 p, int darkPercent)}{Deterministic spatial hash}
+    Hashes quantized XZ coordinates so the exact same corridor stretches remain dark across every scene rebuild.
+
+    \fn{static List<Vector3> SampleMeshClusters(Transform node, float minSpacing)}{Mesh vertex spatial clustering}
+    Strides through a fixture mesh's vertices in world space and collects cluster centers separated by at least \code{minSpacing}.
+
+    \fn{static void CreatePointLight(Transform parent, string name, Vector3 pos, Color color, float intensity, float range)}{Point light factory}
+    Creates a shadowless \code{LightType.Point} GameObject with the given color, intensity, and range.
+\end{description}
+
+\subsubsection*{Spatial Queries, Entities, Animations \& Menu Backdrop}
+\begin{description}
+    \fn{static List<Vector3> SampleWalkablePoints(Bounds mapBounds)}{Connected NavMesh point sampler}
+    Samples NavMesh triangle centers with floor/ceiling raycast validation and wall clearance (\code{HasWalkClearance}), deduplicates points within \code{2m}, and extracts the largest mutually path-connected component so spawns and props are guaranteed reachable.
+
+    \fn{static bool HasWalkClearance(Vector3 floorPos, float radius)}{4-way wall clearance test}
+    Raycasts forward, back, left, and right at \code{0.9m} height to verify open space of at least \code{radius} around \code{floorPos}.
+
+    \fn{static Vector3 FindNearestWalkable(List<Vector3> candidates, Vector3 target, Vector3 fallback)}{Closest walkable finder}
+    Returns the candidate point minimizing squared distance to \code{target}.
+
+    \fn{static Vector3 FindFarthestPoint(List<Vector3> candidates, List<Vector3> existing)}{Max-min distance placement}
+    Selects the candidate maximizing its minimum distance to all \code{existing} landmarks (used to spawn the Saw Runner far across the labyrinth from the player).
+
+    \fn{static Vector3 FindBestCabinetPoint(List<Vector3> candidates, List<Vector3> existing)}{Cabinet placement solver}
+    Finds walkable points with \code{1.35m} wall clearance that maximize separation from spawns, the exit door, books, and previously placed cabinets.
+
+    \fn{static float FindOpenLookYaw(Vector3 floorPos)}{Longest sightline yaw finder}
+    Raycasts every \code{30\textdegree} around \code{360\textdegree} and returns the horizontal angle with the longest unobstructed corridor view.
+
+    \fn{static PlayerController CreatePlayer(GameObject world, Vector3 pos, float yaw)}{Player rig builder}
+    Constructs the \code{PLAYER} hierarchy with configured \code{CharacterController}, child \code{PlayerCamera} (\code{Camera} + \code{AudioListener}), child \code{Flashlight} (\code{Spot} light with soft shadows), 2D footstep \code{AudioSource} loaded with \code{player\_step\_01..04.wav}, and wired \code{PlayerController}.
+
+    \fn{static SawRunnerAI CreateSawRunner(GameObject world, Vector3 pos, float yaw, Bounds mapBounds, PlayerController player)}{Chaser rig builder}
+    Instantiates and unpacks \code{SawRunner.glb} normalized to \code{2.25m} height, assigns the generated \code{RuntimeAnimatorController}, attaches \code{MonsterArmSwing}, converts materials via \code{MakeSawRunnerMatte()}, configures \code{NavMeshAgent}, attaches a 3D spatialized footstep \code{AudioSource} loaded with \code{chaser\_step\_01..04.wav}, and wires \code{SawRunnerAI}.
+
+    \fn{static void MakeSawRunnerMatte(GameObject visual)}{Saw Runner URP material converter}
+    Extracts the embedded Cry of Fear diffuse textures (\code{diffuseTexture}) from \code{SawRunner.glb}'s \code{SpecularGlossiness} materials and builds double-sided matte \code{Universal Render Pipeline/Lit} materials (\code{Assets/Game/Materials/SawRunner\_*.mat}) with specular highlights/reflections disabled and \code{0.28} textured self-emission so his authentic colors (orange chainsaw, bloody white blade, dirty khaki bloodstained jacket, yellow-brown mask, dark jeans) match the reference photo and remain readable in dark corridors.
+
+    \fn{static RuntimeAnimatorController CreateSawRunnerController()}{Animator state machine generator}
+    Extracts \code{|idle} and \code{|walk} clips from \code{SawRunner.glb}, builds an in-place looping walk clip, creates \code{SawRunner.controller} with \code{Speed} and \code{Cycle} float parameters, and wires bidirectional \code{Idle <-> Walk} transitions at \code{Speed = 0.08}.
+
+    \fn{static AnimationClip FindAnimationClip(string glbPath, string nameSuffix)}{GLB sub-asset clip lookup}
+    Scans all sub-assets at \code{glbPath} and returns the \code{AnimationClip} ending with \code{nameSuffix}.
+
+    \fn{static AnimationClip CreateInPlaceClip(AnimationClip source, string assetPath)}{Root-drift stripper}
+    Copies animation curves from \code{source}, removes linear root translation drift on \code{m\_LocalPosition*} bindings via \code{RemoveLinearDrift()}, enables \code{loopTime = true}, and saves \code{SawRunnerWalkInPlace.anim}.
+
+    \fn{static void RemoveLinearDrift(AnimationCurve curve, float length)}{Curve de-drifting math}
+    Subtracts the net start-to-end linear slope from every keyframe value and tangent so the walk cycle loops cleanly in place while \code{NavMeshAgent} drives world motion.
+
+    \fn{static CabinetController CreateCabinet(GameObject world, int index, Vector3 floorPos, float yaw, Material frameMat, Material doorMat)}{Hiding cabinet builder}
+    Assembles a \code{1.25m x 2.08m x 1.15m} metal cabinet out of box primitives (walls, roof, \code{NavMeshObstacle} carvers, hinged door leaf + handle, and interior trigger \code{BoxCollider}), assigns \code{cabinet\_yank.wav} to \code{yankOpenClip}, and attaches \code{CabinetController}.
+
+    \fn{static void AddCarvingObstacle(GameObject go)}{NavMesh obstacle helper}
+    Adds a stationary carving \code{NavMeshObstacle} to cabinet walls so \code{SawRunnerAI} paths around cabinet exteriors.
+
+    \fn{static Camera CreateMenuBackdropAndCamera(GameObject world, List<Vector3> walkable, Vector3 startPos, float startYaw, out Transform monsterSpot)}{Moody fluorescent main-menu stage}
+    Searches interior walkable corridors away from \code{playerSpawn} and at least \code{8.5m..9.0m} clear of red emergency lights, rejecting foreground cabinet/crate clutter and verifying clear sightlines to the Saw Runner's feet, chest, and head. Places \code{MENU MONSTER SPOT} in the right-center third at a 3/4 angle, illuminates the corridor with \code{MENU FLUORESCENT KEY LIGHT} and \code{MENU FLUORESCENT DEPTH LIGHT} (no red wash), and creates \code{MENU CAMERA} (\code{FOV = 54\textdegree} + \code{AudioListener}).
+\end{description}
+
+\subsubsection*{Verification \& General Utilities}
+\begin{description}
+    \fn{static void VerifyBuild(GameManager gm, Vector3 playerSpawnPos)}{Post-build integrity assertions}
+    Throws an exception if any core invariant fails: checks non-null \code{GameManager}/player/chaser/door/cutscenes/\code{menuMusic}, at least 4 footstep \code{AudioClip}s each on player and chaser, 11 valid serialized \code{BookPickup}s with complete NavMesh paths from \code{playerSpawnPos}, \code{>= 4} negative-angle \code{CabinetController}s with carving obstacles, non-empty NavMesh triangulation, valid looping \code{SawRunnerWalkInPlace.anim}, valid decoded textures (\code{>= 32x32}) on every Saw Runner material, and total file budget \code{*.cs + *.glb <= 12}.
+
+    \fn{static AudioClip[] LoadAudioSeries(string prefix, int count)}{Numbered audio clip loader}
+    Loads sequential \code{Assets/Game/Audio/<prefix>01..<count>.wav} clips from \code{AssetDatabase} into an \code{AudioClip[]} array for player and chaser footsteps.
+
+    \fn{static Transform FindChildByName(Transform root, string targetName)}{Recursive transform search}
+    Finds and returns the first descendant transform (including inactive) matching \code{targetName}.
+
+    \fn{static GameObject AddBox(Transform parent, string name, Vector3 localPos, Vector3 size, Material mat)}{Primitive box helper}
+    Creates a scaled cube primitive child at \code{localPos} with shared material \code{mat}.
+
+    \fn{static Transform CreateMarker(Transform parent, string name, Vector3 pos, float yaw)}{Empty transform marker}
+    Creates a named empty child GameObject positioned at \code{pos} with Y rotation \code{yaw}.
+
+    \fn{static float YawTo(Vector3 from, Vector3 to)}{Horizontal look angle helper}
+    Computes the planar Y-axis Euler angle looking from \code{from} toward \code{to}.
+
+    \fn{static Bounds ComputeBounds(GameObject root)}{Hierarchy world bounds calculator}
+    Encapsulates \code{Renderer.bounds} across all child renderers of \code{root}.
+
+    \fn{static Material GetMaterial(string name, Color color, float smoothness, bool emissive, Color emissionColor = default)}{URP Lit material asset helper}
+    Loads or creates \code{Assets/Game/Materials/<name>.mat} using \code{Universal Render Pipeline/Lit} and configures color, smoothness, and optional emission.
+
+    \fn{static string SafeAssetName(string name)}{Filename sanitizer}
+    Replaces OS-invalid filename characters with underscores before saving `.mat` assets.
+
+    \fn{static void EnsureFolder(string assetFolder)}{AssetDatabase folder builder}
+    Recursively creates missing Unity \code{Assets/...} sub-folders via \code{AssetDatabase.CreateFolder}.
+\end{description}
+
+\end{document}

@@ -12,9 +12,16 @@ public class CabinetController : Interactable
     public float openAngle = -105f;
     public float swingSpeed = 280f;
 
+    [Header("Audio")]
+    public AudioClip yankOpenClip;
+
     float currentAngle;
     PlayerController insidePlayer;
     bool wasConcealed;
+    AudioSource cabinetAudio;
+
+    public bool IsPlayerInside => insidePlayer != null;
+    public Vector3 FrontStandPosition => transform.position + transform.forward * 1.05f;
 
     void Awake()
     {
@@ -55,7 +62,7 @@ public class CabinetController : Interactable
         {
             wasConcealed = concealed;
             if (insidePlayer != null)
-                insidePlayer.SetHidden(concealed);
+                insidePlayer.SetHidden(concealed, concealed ? this : null);
         }
     }
 
@@ -67,6 +74,37 @@ public class CabinetController : Interactable
         UpdatePrompt();
     }
 
+    /// <summary>
+    /// Called by SawRunnerAI when it sees the player enter/hide inside this cabinet (Granny-style).
+    /// Immediately yanks the door open and removes player concealment.
+    /// </summary>
+    public void ForceOpenByChaser()
+    {
+        bool wasClosed = !isOpen;
+        isOpen = true;
+        UpdatePrompt();
+
+        if (insidePlayer != null && wasConcealed)
+        {
+            wasConcealed = false;
+            insidePlayer.SetHidden(false, null);
+        }
+
+        if (wasClosed && yankOpenClip != null)
+        {
+            if (cabinetAudio == null) cabinetAudio = GetComponent<AudioSource>();
+            if (cabinetAudio == null) cabinetAudio = gameObject.AddComponent<AudioSource>();
+            cabinetAudio.playOnAwake = false;
+            cabinetAudio.loop = false;
+            cabinetAudio.spatialBlend = 1f;
+            cabinetAudio.rolloffMode = AudioRolloffMode.Logarithmic;
+            cabinetAudio.minDistance = 2.0f;
+            cabinetAudio.maxDistance = 22.0f;
+            cabinetAudio.dopplerLevel = 0f;
+            cabinetAudio.PlayOneShot(yankOpenClip, 0.95f);
+        }
+    }
+
     void UpdatePrompt()
     {
         prompt = isOpen ? "Close Cabinet" : "Open Cabinet";
@@ -75,7 +113,7 @@ public class CabinetController : Interactable
     void ClearInsidePlayer()
     {
         if (insidePlayer != null && wasConcealed)
-            insidePlayer.SetHidden(false);
+            insidePlayer.SetHidden(false, null);
         insidePlayer = null;
         wasConcealed = false;
     }

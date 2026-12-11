@@ -22,6 +22,13 @@ public static class BackroomsGameBuilder
     const string MapGlbPath = "Assets/Game/Models/backrooms_level2_cutscene_edition.glb";
     const string SawRunnerGlbPath = "Assets/Game/Models/SawRunner.glb";
     const string IntroCutscenePath = "Assets/Game/Video/intro_cutscene.mp4";
+    const string EndingCutscenePath = "Assets/Game/Video/ending_cutscene.mp4";
+    const string AudioFolder = "Assets/Game/Audio";
+    const string MenuMusicPath = AudioFolder + "/level2_title_screen_theme.wav";
+    const string CabinetYankAudioPath = AudioFolder + "/cabinet_yank.wav";
+    const string ChaserSearchingVoicePath = AudioFolder + "/chaser_voice_searching.mp3";
+    const string ChaserSpottedVoicePath = AudioFolder + "/chaser_voice_spotted.mp3";
+    const string ChaserCaughtVoicePath = AudioFolder + "/chaser_voice_caught.mp3";
     const string ScenePath = "Assets/Game/Scenes/MainScene.unity";
     const string NavMeshAssetPath = "Assets/Game/Scenes/NavMesh_Level2.asset";
     const string MinimapSchemaPath = "Assets/Game/UI/MinimapSchema.png";
@@ -140,6 +147,8 @@ public static class BackroomsGameBuilder
         gm.books = books;
         gm.cabinets = cabinets.ToArray();
         gm.introCutscene = AssetDatabase.LoadAssetAtPath<VideoClip>(IntroCutscenePath);
+        gm.endingCutscene = AssetDatabase.LoadAssetAtPath<VideoClip>(EndingCutscenePath);
+        gm.menuMusic = AssetDatabase.LoadAssetAtPath<AudioClip>(MenuMusicPath);
         gm.mapBounds = mapBounds;
         gm.minimapSchema = minimapSchema;
 
@@ -161,6 +170,7 @@ public static class BackroomsGameBuilder
         try
         {
             AssetDatabase.ImportAsset(MapGlbPath, ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(SawRunnerGlbPath, ImportAssetOptions.ForceUpdate);
             Build();
         }
         catch (System.Exception e)
@@ -199,6 +209,7 @@ public static class BackroomsGameBuilder
         try
         {
             AssetDatabase.ImportAsset(MapGlbPath, ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(SawRunnerGlbPath, ImportAssetOptions.ForceUpdate);
             Build();
             BuildWindowsPlayer();
         }
@@ -637,12 +648,15 @@ public static class BackroomsGameBuilder
         for (int i = 0; i < whiteClusters.Count; i++)
         {
             Vector3 p = whiteClusters[i] + Vector3.down * 0.25f;
+            // Leave deterministic dead stretches so the level isn't lit end to end.
+            if (IsDarkCluster(p, 34)) continue;
             CreatePointLight(lightsRoot.transform, $"Fluorescent_{++count}", p, new Color(0.95f, 0.94f, 0.76f), 0.72f, 9.5f);
         }
 
         for (int i = 0; i < redClusters.Count; i++)
         {
             Vector3 p = redClusters[i] + Vector3.down * 0.25f;
+            if (IsDarkCluster(p + Vector3.up * 3f, 22)) continue;
             CreatePointLight(lightsRoot.transform, $"EmergencyRed_{++count}", p, new Color(1.0f, 0.16f, 0.12f), 0.75f, 7.0f);
         }
 
@@ -655,6 +669,15 @@ public static class BackroomsGameBuilder
                 CreatePointLight(lightsRoot.transform, $"Fill_{++count}", c + Vector3.up * 2.3f, new Color(0.86f, 0.88f, 0.70f), 0.55f, 9f);
             }
         }
+    }
+
+    // Position-hashed so the same stretches stay unlit on every rebuild.
+    static bool IsDarkCluster(Vector3 p, int darkPercent)
+    {
+        int hx = Mathf.RoundToInt(p.x * 4f);
+        int hz = Mathf.RoundToInt(p.z * 4f);
+        int hash = Mathf.Abs(hx * 73856093 ^ hz * 19349663);
+        return (hash % 100) < darkPercent;
     }
 
     static List<Vector3> SampleMeshClusters(Transform node, float minSpacing)
@@ -874,6 +897,12 @@ public static class BackroomsGameBuilder
         PlayerController pc = go.AddComponent<PlayerController>();
         pc.playerCamera = cam;
         pc.flashlight = spot;
+        AudioSource stepAudio = go.AddComponent<AudioSource>();
+        stepAudio.playOnAwake = false;
+        stepAudio.loop = false;
+        stepAudio.spatialBlend = 0f;
+        pc.footstepSource = stepAudio;
+        pc.footstepClips = LoadAudioSeries("player_step_", 4);
         return pc;
     }
 
@@ -914,15 +943,7 @@ public static class BackroomsGameBuilder
         swing.frequency = 1.5f;
         swing.referenceSpeed = SawRunnerClipSpeed;
 
-        GameObject glowGo = new GameObject("Presence Light");
-        glowGo.transform.SetParent(root.transform, false);
-        glowGo.transform.localPosition = new Vector3(0f, 1.45f, 0f);
-        Light glow = glowGo.AddComponent<Light>();
-        glow.type = LightType.Point;
-        glow.color = new Color(1f, 0.16f, 0.12f);
-        glow.range = 6.5f;
-        glow.intensity = 1.4f;
-        glow.shadows = LightShadows.None;
+        MakeSawRunnerMatte(visual);
 
         root.transform.SetPositionAndRotation(pos, Quaternion.Euler(0f, yaw, 0f));
 
@@ -947,7 +968,104 @@ public static class BackroomsGameBuilder
         ai.loseSightSeconds = 10f;
         ai.clipGroundSpeed = SawRunnerClipSpeed;
         ai.patrolBounds = mapBounds;
+        AudioSource stepAudio = root.AddComponent<AudioSource>();
+        stepAudio.playOnAwake = false;
+        stepAudio.loop = false;
+        stepAudio.spatialBlend = 1f;
+        stepAudio.rolloffMode = AudioRolloffMode.Logarithmic;
+        stepAudio.minDistance = 2.5f;
+        stepAudio.maxDistance = 28f;
+        stepAudio.dopplerLevel = 0f;
+        ai.footstepSource = stepAudio;
+        ai.footstepClips = LoadAudioSeries("chaser_step_", 4);
+
+        AudioSource voiceAudio = root.AddComponent<AudioSource>();
+        voiceAudio.playOnAwake = false;
+        voiceAudio.loop = false;
+        voiceAudio.spatialBlend = 0.80f;
+        voiceAudio.rolloffMode = AudioRolloffMode.Logarithmic;
+        voiceAudio.minDistance = 4.5f;
+        voiceAudio.maxDistance = 38f;
+        voiceAudio.dopplerLevel = 0f;
+        voiceAudio.ignoreListenerPause = true;
+        ai.voiceSource = voiceAudio;
+        ai.searchingVoiceClip = AssetDatabase.LoadAssetAtPath<AudioClip>(ChaserSearchingVoicePath);
+        ai.spottedVoiceClip = AssetDatabase.LoadAssetAtPath<AudioClip>(ChaserSpottedVoicePath);
+        ai.caughtVoiceClip = AssetDatabase.LoadAssetAtPath<AudioClip>(ChaserCaughtVoicePath);
         return ai;
+    }
+
+    static void MakeSawRunnerMatte(GameObject visual)
+    {
+        Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+        Dictionary<Material, Material> cache = new Dictionary<Material, Material>();
+        Renderer[] renderers = visual.GetComponentsInChildren<Renderer>(true);
+
+        for (int r = 0; r < renderers.Length; r++)
+        {
+            Renderer ren = renderers[r];
+            Material[] mats = ren.sharedMaterials;
+            bool changed = false;
+
+            for (int i = 0; i < mats.Length; i++)
+            {
+                Material src = mats[i];
+                if (src == null) continue;
+                if (!cache.TryGetValue(src, out Material matte))
+                {
+                    string path = $"{MaterialFolder}/SawRunner_{SafeAssetName(src.name)}.mat";
+                    AssetDatabase.DeleteAsset(path);
+
+                    // Extract the embedded Cry of Fear texture from glTFast's SpecularGlossiness material
+                    Texture baseTex = null;
+                    if (src.HasProperty("diffuseTexture")) baseTex = src.GetTexture("diffuseTexture");
+                    if (baseTex == null && src.HasProperty("baseColorTexture")) baseTex = src.GetTexture("baseColorTexture");
+                    if (baseTex == null && src.HasProperty("_BaseMap")) baseTex = src.GetTexture("_BaseMap");
+                    if (baseTex == null && src.HasProperty("_MainTex")) baseTex = src.GetTexture("_MainTex");
+
+                    if (baseTex != null)
+                        Debug.Log($"[BackroomsBuilder] SawRunner material '{src.name}' texture={baseTex.name} ({baseTex.width}x{baseTex.height}, mips={baseTex.mipmapCount})");
+                    else
+                        Debug.LogWarning($"[BackroomsBuilder] SawRunner material '{src.name}' has NO base/diffuse texture!");
+
+                    // Convert from deprecated glTF-pbrSpecularGlossiness to native URP/Lit so
+                    // diffuse + matte roughness + textured self-lit emission render consistently
+                    // at every distance with zero cyan/shadergraph artifacts.
+                    matte = urpLit != null ? new Material(urpLit) : new Material(src);
+                    matte.name = "SawRunner_" + src.name;
+
+                    if (matte.HasProperty("_BaseColor")) matte.SetColor("_BaseColor", Color.white);
+                    if (matte.HasProperty("_Color")) matte.SetColor("_Color", Color.white);
+                    if (matte.HasProperty("_Metallic")) matte.SetFloat("_Metallic", 0f);
+                    if (matte.HasProperty("_Smoothness")) matte.SetFloat("_Smoothness", 0.05f);
+                    if (matte.HasProperty("_SpecularHighlights")) matte.SetFloat("_SpecularHighlights", 0f);
+                    if (matte.HasProperty("_EnvironmentReflections")) matte.SetFloat("_EnvironmentReflections", 0f);
+                    if (matte.HasProperty("_Cull")) matte.SetFloat("_Cull", 0f); // Double-sided like SawRunner.glb
+                    matte.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                    matte.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+
+                    const float selfLitStrength = 0.28f;
+                    Color em = new Color(selfLitStrength, selfLitStrength, selfLitStrength, 1f);
+                    if (baseTex != null)
+                    {
+                        if (matte.HasProperty("_BaseMap")) matte.SetTexture("_BaseMap", baseTex);
+                        if (matte.HasProperty("_MainTex")) matte.SetTexture("_MainTex", baseTex);
+                        if (matte.HasProperty("_EmissionMap")) matte.SetTexture("_EmissionMap", baseTex);
+                    }
+                    if (matte.HasProperty("_EmissionColor")) matte.SetColor("_EmissionColor", em);
+                    matte.EnableKeyword("_EMISSION");
+                    matte.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+
+                    AssetDatabase.CreateAsset(matte, path);
+                    matte = AssetDatabase.LoadAssetAtPath<Material>(path);
+                    cache.Add(src, matte);
+                }
+                mats[i] = matte;
+                changed = true;
+            }
+
+            if (changed) ren.sharedMaterials = mats;
+        }
     }
 
     static RuntimeAnimatorController CreateSawRunnerController()
@@ -1086,6 +1204,7 @@ public static class BackroomsGameBuilder
         ctrl.doorHinge = hinge.transform;
         ctrl.interiorTrigger = trig;
         ctrl.openAngle = -105f;
+        ctrl.yankOpenClip = AssetDatabase.LoadAssetAtPath<AudioClip>(CabinetYankAudioPath);
         return ctrl;
     }
 
@@ -1100,35 +1219,162 @@ public static class BackroomsGameBuilder
 
     static Camera CreateMenuBackdropAndCamera(GameObject world, List<Vector3> walkable, Vector3 startPos, float startYaw, out Transform monsterSpot)
     {
-        Vector3 forward = Quaternion.Euler(0f, startYaw, 0f) * Vector3.forward;
-        float clear = Physics.Raycast(startPos + Vector3.up * 1.2f, forward, out RaycastHit hit, 18f, ~0, QueryTriggerInteraction.Ignore) ? hit.distance : 18f;
-        float monsterDist = Mathf.Clamp(clear - 1.5f, 4.5f, 8.5f);
-        Vector3 monsterPos = startPos + forward * monsterDist;
-        if (NavMesh.SamplePosition(monsterPos, out NavMeshHit hitM, 2.5f, NavMesh.AllAreas))
-            monsterPos = hitM.position;
+        // Collect existing red emergency light positions so the menu shot avoids red-tinted zones.
+        List<Vector3> redLightPositions = new List<Vector3>();
+        Light[] existingLights = world.GetComponentsInChildren<Light>(true);
+        for (int i = 0; i < existingLights.Length; i++)
+        {
+            Light l = existingLights[i];
+            if (l != null && (l.name.StartsWith("EmergencyRed_") || (l.color.r > 0.7f && l.color.g < 0.3f && l.color.b < 0.3f)))
+                redLightPositions.Add(l.transform.position);
+        }
 
-        monsterSpot = CreateMarker(world.transform, "MENU MONSTER SPOT", monsterPos, YawTo(monsterPos, startPos));
+        // Search interior walkable corridor spots away from playerSpawn for a dramatic long
+        // pipe-corridor vista with clear framing and zero red wash.
+        Vector3 bestCamFloor = startPos;
+        float bestYaw = startYaw;
+        Vector3 bestMonsterPos = startPos + (Quaternion.Euler(0f, startYaw, 0f) * Vector3.forward) * 4.8f;
+        float bestScore = float.NegativeInfinity;
 
-        GameObject redGo = new GameObject("MENU CORRIDOR RED LIGHT");
-        redGo.transform.SetParent(world.transform, false);
-        redGo.transform.position = monsterPos + Vector3.up * 2.1f + forward * 1.0f;
-        Light redLight = redGo.AddComponent<Light>();
-        redLight.type = LightType.Point;
-        redLight.color = new Color(1.0f, 0.14f, 0.10f);
-        redLight.intensity = 1.25f;
-        redLight.range = 9.5f;
-        redLight.shadows = LightShadows.None;
+        float[] cardinalAngles = { 0f, 90f, 180f, 270f, 45f, 135f, 225f, 315f };
+
+        for (int i = 0; i < walkable.Count; i++)
+        {
+            Vector3 p = walkable[i];
+            float distFromSpawn = Vector3.Distance(p, startPos);
+            if (distFromSpawn < 18f) continue;
+
+            // Keep well clear of red emergency fixtures so the menu lighting stays clean fluorescent.
+            float minRedDist = 999f;
+            for (int r = 0; r < redLightPositions.Count; r++)
+            {
+                float d = Vector3.Distance(p, redLightPositions[r]);
+                if (d < minRedDist) minRedDist = d;
+            }
+            if (minRedDist < 8.5f) continue;
+
+            Vector3 eye = p + Vector3.up * 1.38f;
+            for (int a = 0; a < cardinalAngles.Length; a++)
+            {
+                float yaw = cardinalAngles[a];
+                Vector3 fwd = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+                Vector3 right = Quaternion.Euler(0f, yaw, 0f) * Vector3.right;
+
+                float sight = Physics.Raycast(eye, fwd, out RaycastHit hitF, 26f, ~0, QueryTriggerInteraction.Ignore) ? hitF.distance : 26f;
+                if (sight < 12.5f) continue;
+
+                // Ensure the corridor feels structured (walls/pipes visible on both sides, not empty void)
+                float leftClear = Physics.Raycast(eye, -right, out RaycastHit hitL, 6f, ~0, QueryTriggerInteraction.Ignore) ? hitL.distance : 6f;
+                float rightClear = Physics.Raycast(eye, right, out RaycastHit hitR, 6f, ~0, QueryTriggerInteraction.Ignore) ? hitR.distance : 6f;
+                if (leftClear < 1.0f || rightClear < 1.0f) continue;
+
+                // Avoid filing cabinets, lockers, crates, racks, or doors cluttering the foreground
+                bool foregroundBlocked = false;
+                for (float fd = 0.4f; fd <= 4.2f; fd += 0.65f)
+                {
+                    for (int h = 0; h < 2; h++)
+                    {
+                        Vector3 fgOrigin = p + Vector3.up * (h == 0 ? 0.85f : 1.45f) + fwd * fd;
+                        if (Physics.Raycast(fgOrigin, -right, out RaycastHit fgL, 1.85f, ~0, QueryTriggerInteraction.Ignore) &&
+                            (fgL.collider.name.Contains("Cabinet") || fgL.collider.name.Contains("Locker") || fgL.collider.name.Contains("Crate") || fgL.collider.name.Contains("Rack") || fgL.collider.name.Contains("Door") || fgL.distance < 0.90f))
+                        { foregroundBlocked = true; break; }
+                        if (Physics.Raycast(fgOrigin, right, out RaycastHit fgR, 1.85f, ~0, QueryTriggerInteraction.Ignore) &&
+                            (fgR.collider.name.Contains("Cabinet") || fgR.collider.name.Contains("Locker") || fgR.collider.name.Contains("Crate") || fgR.collider.name.Contains("Rack") || fgR.collider.name.Contains("Door") || fgR.distance < 0.90f))
+                        { foregroundBlocked = true; break; }
+                    }
+                    if (foregroundBlocked) break;
+                }
+                if (foregroundBlocked) continue;
+
+                // Place SawRunner ~3.75m down the corridor, slightly to the right third of the frame
+                // so the left-side VHS menu never overlaps him and his details read clearly.
+                float lateralOffset = Mathf.Clamp((rightClear - 0.80f) * 0.45f, 0.25f, 0.58f);
+                Vector3 candidateM = p + fwd * 3.75f + right * lateralOffset;
+                if (!NavMesh.SamplePosition(candidateM, out NavMeshHit candHit, 1.5f, NavMesh.AllAreas)) continue;
+
+                Vector3 feet = candHit.position;
+                // Check red light distance at the monster position too
+                float monsterRedDist = 999f;
+                for (int r = 0; r < redLightPositions.Count; r++)
+                {
+                    float d = Vector3.Distance(feet, redLightPositions[r]);
+                    if (d < monsterRedDist) monsterRedDist = d;
+                }
+                if (monsterRedDist < 9.0f) continue;
+
+                // Verify unobstructed line of sight from camera to SawRunner's feet, chest, and head
+                Vector3 toChest = (feet + Vector3.up * 1.15f) - eye;
+                float chestLen = toChest.magnitude;
+                if (chestLen < 3.2f || chestLen > 4.6f) continue;
+                if (Physics.Raycast(eye, toChest / chestLen, chestLen - 0.35f, ~0, QueryTriggerInteraction.Ignore)) continue;
+
+                Vector3 toHead = (feet + Vector3.up * 2.05f) - eye;
+                float headLen = toHead.magnitude;
+                if (Physics.Raycast(eye, toHead / headLen, headLen - 0.35f, ~0, QueryTriggerInteraction.Ignore)) continue;
+
+                // Ensure SawRunner isn't clipping into a wall, cabinet, or crate
+                if (Physics.CheckSphere(feet + Vector3.up * 1.1f, 0.62f, ~0, QueryTriggerInteraction.Ignore)) continue;
+
+                // Prefer true industrial corridor width (2.4m - 5.5m total) with deep perspective
+                float corridorWidth = leftClear + rightClear;
+                float widthBonus = (corridorWidth >= 2.6f && corridorWidth <= 6.0f) ? 8f : 2f;
+                float cardinalBonus = (a < 4) ? 5f : 0f;
+                float depthScore = Mathf.Min(sight, 24f);
+                float redSafetyBonus = Mathf.Min(monsterRedDist, 18f) * 0.4f;
+                float score = depthScore + widthBonus + cardinalBonus + redSafetyBonus;
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestCamFloor = p;
+                    bestYaw = yaw;
+                    bestMonsterPos = feet;
+                }
+            }
+        }
+
+        Vector3 forward = Quaternion.Euler(0f, bestYaw, 0f) * Vector3.forward;
+        Vector3 camRight = Quaternion.Euler(0f, bestYaw, 0f) * Vector3.right;
+        Vector3 camPos = bestCamFloor + Vector3.up * 1.38f;
+
+        // Slight 3/4 stance facing toward the camera so the mask and orange chainsaw read clearly
+        float faceCamYaw = YawTo(bestMonsterPos, camPos) - 12f;
+        monsterSpot = CreateMarker(world.transform, "MENU MONSTER SPOT", bestMonsterPos, faceCamYaw);
+
+        // Neutral-cool industrial fluorescent key light above & in front of SawRunner so his
+        // authentic colors (orange chainsaw, bloody white blade, khaki jacket, mottled mask) pop naturally.
+        GameObject keyGo = new GameObject("MENU FLUORESCENT KEY LIGHT");
+        keyGo.transform.SetParent(world.transform, false);
+        keyGo.transform.position = bestMonsterPos + Vector3.up * 2.35f - forward * 1.55f - camRight * 0.55f;
+        Light keyLight = keyGo.AddComponent<Light>();
+        keyLight.type = LightType.Point;
+        keyLight.color = new Color(0.95f, 0.96f, 0.89f);
+        keyLight.intensity = 1.45f;
+        keyLight.range = 8.5f;
+        keyLight.shadows = LightShadows.None;
+
+        // Secondary moody olive-fluorescent pool further down the corridor for industrial depth & rim separation.
+        GameObject depthGo = new GameObject("MENU FLUORESCENT DEPTH LIGHT");
+        depthGo.transform.SetParent(world.transform, false);
+        depthGo.transform.position = bestMonsterPos + forward * 6.5f + Vector3.up * 2.40f;
+        Light depthLight = depthGo.AddComponent<Light>();
+        depthLight.type = LightType.Point;
+        depthLight.color = new Color(0.76f, 0.85f, 0.68f);
+        depthLight.intensity = 1.05f;
+        depthLight.range = 11.5f;
+        depthLight.shadows = LightShadows.None;
 
         GameObject camGo = new GameObject("MENU CAMERA");
         camGo.transform.SetParent(world.transform, false);
-        camGo.transform.SetPositionAndRotation(startPos + Vector3.up * 1.38f, Quaternion.Euler(2f, startYaw, 0f));
+        camGo.transform.SetPositionAndRotation(camPos, Quaternion.Euler(-1.5f, bestYaw, 0f));
         Camera cam = camGo.AddComponent<Camera>();
         cam.nearClipPlane = 0.08f;
         cam.farClipPlane = 100f;
-        cam.fieldOfView = 62f;
-        cam.backgroundColor = new Color(0.04f, 0.045f, 0.038f);
+        cam.fieldOfView = 54f;
+        cam.backgroundColor = new Color(0.025f, 0.030f, 0.024f);
         cam.clearFlags = CameraClearFlags.SolidColor;
         camGo.AddComponent<AudioListener>();
+        Debug.Log($"[BackroomsBuilder] Menu camera placed at {camPos} (yaw={bestYaw}) framing SawRunner at {bestMonsterPos} (score={bestScore:0.1})");
         return cam;
     }
 
@@ -1139,6 +1385,14 @@ public static class BackroomsGameBuilder
         if (gm.sawRunner == null) throw new System.InvalidOperationException("[Verify] Missing SawRunnerAI.");
         if (gm.exitDoor == null) throw new System.InvalidOperationException("[Verify] Missing ExitDoor.");
         if (gm.introCutscene == null) throw new System.InvalidOperationException("[Verify] Missing intro_cutscene VideoClip.");
+        if (gm.endingCutscene == null) throw new System.InvalidOperationException("[Verify] Missing ending_cutscene VideoClip.");
+        if (gm.menuMusic == null) throw new System.InvalidOperationException("[Verify] Missing menuMusic AudioClip at " + MenuMusicPath);
+        if (gm.player.footstepClips == null || gm.player.footstepClips.Length < 4)
+            throw new System.InvalidOperationException("[Verify] Player footstep clips missing.");
+        if (gm.sawRunner.footstepClips == null || gm.sawRunner.footstepClips.Length < 4)
+            throw new System.InvalidOperationException("[Verify] SawRunner footstep clips missing.");
+        if (gm.sawRunner.searchingVoiceClip == null || gm.sawRunner.spottedVoiceClip == null || gm.sawRunner.caughtVoiceClip == null)
+            throw new System.InvalidOperationException("[Verify] SawRunner voice clips missing.");
         if (gm.books == null || gm.books.Length != 11) throw new System.InvalidOperationException($"[Verify] Expected 11 books, found {gm.books?.Length ?? 0}.");
         for (int i = 0; i < gm.books.Length; i++)
         {
@@ -1173,6 +1427,20 @@ public static class BackroomsGameBuilder
         if (walkClip == null || !AnimationUtility.GetAnimationClipSettings(walkClip).loopTime)
             throw new System.InvalidOperationException("[Verify] SawRunnerWalkInPlace.anim missing or non-looping.");
 
+        Renderer[] sawRenderers = gm.sawRunner.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < sawRenderers.Length; i++)
+        {
+            Material[] mats = sawRenderers[i].sharedMaterials;
+            for (int m = 0; m < mats.Length; m++)
+            {
+                if (mats[m] == null) continue;
+                Texture tex = mats[m].HasProperty("_BaseMap") ? mats[m].GetTexture("_BaseMap") : null;
+                if (tex == null && mats[m].HasProperty("diffuseTexture")) tex = mats[m].GetTexture("diffuseTexture");
+                if (tex == null || tex.width < 32 || tex.height < 32)
+                    throw new System.InvalidOperationException($"[Verify] SawRunner material '{mats[m].name}' missing valid decoded texture (got {(tex != null ? $"{tex.width}x{tex.height}" : "null")}).");
+            }
+        }
+
         NavMeshPath path = new NavMeshPath();
         for (int i = 0; i < gm.books.Length; i++)
         {
@@ -1192,6 +1460,18 @@ public static class BackroomsGameBuilder
         Debug.Log($"[Verify] File count: {csFiles.Length} .cs + {glbFiles.Length} .glb = {totalTracked} (limit 12)");
         if (totalTracked > 12)
             throw new System.InvalidOperationException($"[Verify] File budget exceeded: {totalTracked} > 12.");
+    }
+
+    static AudioClip[] LoadAudioSeries(string prefix, int count)
+    {
+        List<AudioClip> clips = new List<AudioClip>(count);
+        for (int i = 1; i <= count; i++)
+        {
+            string path = $"{AudioFolder}/{prefix}{i:D2}.wav";
+            AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(path);
+            if (clip != null) clips.Add(clip);
+        }
+        return clips.ToArray();
     }
 
     static Transform FindChildByName(Transform root, string targetName)

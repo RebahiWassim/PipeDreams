@@ -38,6 +38,18 @@ public class SawRunnerAI : MonoBehaviour
     public string cycleParameter = "Cycle";
     public float clipGroundSpeed = 5.06f;
 
+    [Header("Audio")]
+    public AudioSource footstepSource;
+    public AudioClip[] footstepClips = new AudioClip[0];
+    public float stepDistance = 1.35f;
+    public float patrolStepVolume = 0.72f;
+    public float chaseStepVolume = 0.95f;
+    public AudioSource voiceSource;
+    public AudioClip searchingVoiceClip;
+    public AudioClip spottedVoiceClip;
+    public AudioClip caughtVoiceClip;
+    [Range(0f, 1f)] public float voiceVolume = 0.95f;
+
     NavMeshAgent agent;
     AIState state = AIState.Patrol;
     bool aiActive;
@@ -57,6 +69,13 @@ public class SawRunnerAI : MonoBehaviour
     int booksCollected;
     Vector3 searchCenter;
     float searchRadius;
+    float stepDistanceAccum;
+    int lastStepIndex = -1;
+    CabinetController targetCabinet;
+    float sawPlayerRecentTimer;
+    float searchVoiceCooldown = 4f;
+    float spottedVoiceCooldown;
+    bool lostSightTauntPlayed;
 
     public AIState CurrentState => state;
     public float TimeSinceSeen => timeSinceSeen;
@@ -100,6 +119,65 @@ public class SawRunnerAI : MonoBehaviour
         lastMeasuredPos = transform.position;
         if (agent != null && agent.enabled && agent.isOnNavMesh)
             agent.isStopped = true;
+
+        if (footstepSource == null) footstepSource = GetComponent<AudioSource>();
+        if (footstepSource == null) footstepSource = gameObject.AddComponent<AudioSource>();
+        footstepSource.playOnAwake = false;
+        footstepSource.loop = false;
+        footstepSource.spatialBlend = 1f;
+        footstepSource.rolloffMode = AudioRolloffMode.Logarithmic;
+        footstepSource.minDistance = 2.5f;
+        footstepSource.maxDistance = 28f;
+        footstepSource.dopplerLevel = 0f;
+
+        EnsureVoiceSource();
+    }
+
+    void EnsureVoiceSource()
+    {
+        if (voiceSource == null || voiceSource == footstepSource)
+        {
+            AudioSource[] sources = GetComponents<AudioSource>();
+            for (int i = 0; i < sources.Length; i++)
+            {
+                if (sources[i] != null && sources[i] != footstepSource)
+                {
+                    voiceSource = sources[i];
+                    break;
+                }
+            }
+            if (voiceSource == null || voiceSource == footstepSource)
+                voiceSource = gameObject.AddComponent<AudioSource>();
+        }
+        voiceSource.playOnAwake = false;
+        voiceSource.loop = false;
+        voiceSource.spatialBlend = 0.80f;
+        voiceSource.rolloffMode = AudioRolloffMode.Logarithmic;
+        voiceSource.minDistance = 4.5f;
+        voiceSource.maxDistance = 38f;
+        voiceSource.dopplerLevel = 0f;
+        voiceSource.ignoreListenerPause = true;
+    }
+
+    public void StopVoice()
+    {
+        if (voiceSource != null && voiceSource.isPlaying)
+            voiceSource.Stop();
+        if (voiceSource != null)
+            voiceSource.spatialBlend = 0.80f;
+    }
+
+    public void SetVoicePaused(bool paused)
+    {
+        if (voiceSource == null) return;
+        if (paused)
+        {
+            if (voiceSource.isPlaying) voiceSource.Pause();
+        }
+        else
+        {
+            voiceSource.UnPause();
+        }
     }
 
     public void SetActiveAI(bool enabled)
@@ -127,7 +205,16 @@ public class SawRunnerAI : MonoBehaviour
         }
 
         if (!enabled)
+        {
+            targetCabinet = null;
+            sawPlayerRecentTimer = 0f;
+            stepDistanceAccum = 0f;
+            // Let the catch voice line finish playing over the jumpscare & Game Over overlay;
+            // cut off searching/spotted lines immediately when AI deactivates.
+            if (voiceSource != null && voiceSource.isPlaying && voiceSource.clip != caughtVoiceClip)
+                voiceSource.Stop();
             ParkAnimation();
+        }
     }
 
     public void WarpTo(Vector3 position, Quaternion rotation)
@@ -145,6 +232,8 @@ public class SawRunnerAI : MonoBehaviour
 
         transform.SetPositionAndRotation(position, rotation);
         lastMeasuredPos = transform.position;
+        stepDistanceAccum = 0f;
+        StopVoice();
         GetComponent<MonsterArmSwing>()?.ResetMotion();
 
         if (agent != null)
@@ -165,6 +254,13 @@ public class SawRunnerAI : MonoBehaviour
         patrolStallTimer = 0f;
         searchTimer = 0f;
         repathTimer = 0f;
+        targetCabinet = null;
+        sawPlayerRecentTimer = 0f;
+        stepDistanceAccum = 0f;
+        searchVoiceCooldown = Random.Range(4.5f, 8.5f);
+        spottedVoiceCooldown = 0f;
+        lostSightTauntPlayed = false;
+        StopVoice();
         ResetBookPressure();
         WarpTo(position, rotation);
         if (aiActive) PickRandomPatrolPoint();
@@ -256,27 +352,231 @@ public class SawRunnerAI : MonoBehaviour
 
         float dist = Vector3.Distance(transform.position, player.transform.position);
         bool canSee = CanSeePlayer(dist);
+        AIState prevState = state;
+        float prevTimeSinceSeen = timeSinceSeen;
+
+        if (searchVoiceCooldown > 0f) searchVoiceCooldown = Mathf.Max(0f, searchVoiceCooldown - dt);
+        if (spottedVoiceCooldown > 0f) spottedVoiceCooldown = Mathf.Max(0f, spottedVoiceCooldown - dt);
 
         if (canSee)
         {
             state = AIState.Chase;
             timeSinceSeen = 0f;
+            sawPlayerRecentTimer = 1.6f;
             lastKnownPos = player.transform.position;
+            targetCabinet = null;
+            lostSightTauntPlayed = false;
+
+            // Case 2: Sees the player ("I see you! Run! You can't outrun me!...")
+            bool newlySpotted = prevState == AIState.Patrol || prevTimeSinceSeen >= 2.5f;
+            if (newlySpotted || spottedVoiceCooldown <= 0f)
+                PlaySpottedVoice(newlySpotted);
         }
-        else if (state == AIState.Chase)
+        else
         {
-            timeSinceSeen += dt;
-            if (timeSinceSeen >= loseSightSeconds)
+            if (sawPlayerRecentTimer > 0f)
+                sawPlayerRecentTimer = Mathf.Max(0f, sawPlayerRecentTimer - dt);
+
+            // Granny-style cabinet check: if SawRunner saw the player enter/hide in a cabinet,
+            // lock onto that cabinet, rush to its front, and yank the door open.
+            UpdateCabinetPursuit(gm, dt);
+
+            if (targetCabinet == null && state == AIState.Chase)
             {
-                state = AIState.Patrol;
-                patrolWaitTimer = 0.25f;
-                patrolStallTimer = 0f;
+                timeSinceSeen += dt;
+
+                // Case 1a: Lost sight during a chase -> actively looking for the hiding/fleeing player
+                if (!lostSightTauntPlayed && timeSinceSeen >= 1.6f)
+                {
+                    lostSightTauntPlayed = true;
+                    PlaySearchingVoice(true);
+                }
+
+                if (timeSinceSeen >= loseSightSeconds)
+                {
+                    state = AIState.Patrol;
+                    patrolWaitTimer = 0.25f;
+                    patrolStallTimer = 0f;
+                    lostSightTauntPlayed = false;
+                }
+            }
+            else if (targetCabinet == null && state == AIState.Patrol)
+            {
+                // Case 1b: Patrolling / stalking corridors within hearing range of the player
+                if (dist <= 34f && searchVoiceCooldown <= 0f)
+                    PlaySearchingVoice(false);
             }
         }
 
         UpdateNavigation(dt, canSee, actualSpeed);
         UpdateAnimator(actualSpeed);
+        UpdateFootsteps(actualSpeed, dt);
         TryCatch(dist);
+    }
+
+    void PlaySearchingVoice(bool lostSightSearch)
+    {
+        if (searchingVoiceClip == null) return;
+        EnsureVoiceSource();
+        if (voiceSource.isPlaying) return;
+
+        voiceSource.spatialBlend = 0.80f;
+        voiceSource.pitch = 1f;
+        voiceSource.volume = voiceVolume;
+        voiceSource.clip = searchingVoiceClip;
+        voiceSource.Play();
+        searchVoiceCooldown = lostSightSearch
+            ? searchingVoiceClip.length + Random.Range(7f, 12f)
+            : searchingVoiceClip.length + Random.Range(12f, 20f);
+    }
+
+    void PlaySpottedVoice(bool interruptSearch)
+    {
+        if (spottedVoiceClip == null) return;
+        EnsureVoiceSource();
+
+        if (voiceSource.isPlaying)
+        {
+            if (voiceSource.clip == caughtVoiceClip || voiceSource.clip == spottedVoiceClip)
+                return;
+            if (!interruptSearch)
+                return;
+            voiceSource.Stop();
+        }
+
+        voiceSource.spatialBlend = 0.80f;
+        voiceSource.pitch = 1f;
+        voiceSource.volume = voiceVolume;
+        voiceSource.clip = spottedVoiceClip;
+        voiceSource.Play();
+        spottedVoiceCooldown = spottedVoiceClip.length + Random.Range(8f, 14f);
+        searchVoiceCooldown = Mathf.Max(searchVoiceCooldown, spottedVoiceClip.length + 6f);
+    }
+
+    void PlayCaughtVoice()
+    {
+        if (caughtVoiceClip == null) return;
+        EnsureVoiceSource();
+        if (voiceSource.isPlaying)
+            voiceSource.Stop();
+
+        voiceSource.spatialBlend = 0f;
+        voiceSource.pitch = 1f;
+        voiceSource.volume = 1f;
+        voiceSource.clip = caughtVoiceClip;
+        voiceSource.Play();
+    }
+
+    void UpdateCabinetPursuit(GameManager gm, float dt)
+    {
+        if (targetCabinet != null)
+        {
+            // Abort if the player already stepped out of this cabinet
+            if (!player.IsHidden && !targetCabinet.IsPlayerInside)
+            {
+                targetCabinet = null;
+                return;
+            }
+
+            state = AIState.Chase;
+            timeSinceSeen = 0f;
+            lastKnownPos = targetCabinet.FrontStandPosition;
+
+            Vector3 toFront = targetCabinet.FrontStandPosition - transform.position;
+            toFront.y = 0f;
+            Vector3 toCenter = targetCabinet.transform.position - transform.position;
+            toCenter.y = 0f;
+
+            if (toFront.magnitude <= 1.35f || toCenter.magnitude <= 1.95f)
+            {
+                if (toCenter.sqrMagnitude > 0.001f)
+                    transform.rotation = Quaternion.LookRotation(toCenter.normalized);
+                targetCabinet.ForceOpenByChaser();
+                targetCabinet = null;
+                sawPlayerRecentTimer = 0f;
+                lastKnownPos = player.transform.position;
+            }
+            return;
+        }
+
+        // Detect whether the player just hid inside a cabinet while SawRunner was watching
+        CabinetController occupiedCab = player.CurrentCabinet;
+        if (occupiedCab == null && gm != null && gm.cabinets != null)
+        {
+            for (int i = 0; i < gm.cabinets.Length; i++)
+            {
+                CabinetController cab = gm.cabinets[i];
+                if (cab != null && cab.IsPlayerInside && !cab.isOpen)
+                {
+                    occupiedCab = cab;
+                    break;
+                }
+            }
+        }
+
+        if (occupiedCab == null) return;
+
+        bool witnessedEntry = sawPlayerRecentTimer > 0f &&
+                              CanSeeWorldPoint(occupiedCab.FrontStandPosition + Vector3.up * 1.15f);
+        if (witnessedEntry)
+        {
+            targetCabinet = occupiedCab;
+            state = AIState.Chase;
+            timeSinceSeen = 0f;
+            lastKnownPos = occupiedCab.FrontStandPosition;
+            PlaySpottedVoice(true);
+            gm?.ShowToast("He saw you enter the cabinet!");
+        }
+    }
+
+    bool CanSeeWorldPoint(Vector3 worldPoint)
+    {
+        float dist = Vector3.Distance(transform.position, worldPoint);
+        if (dist > awarenessRange) return false;
+
+        Vector3 toPoint = worldPoint - transform.position;
+        toPoint.y = 0f;
+        if (dist > proximitySenseRange && toPoint.sqrMagnitude > 0.01f)
+        {
+            float angle = Vector3.Angle(transform.forward, toPoint.normalized);
+            if (angle > fovAngle * 0.55f) return false;
+        }
+
+        Vector3 from = transform.position + Vector3.up * 1.45f;
+        if (!Physics.Linecast(from, worldPoint, out RaycastHit hit, ~0, QueryTriggerInteraction.Ignore))
+            return true;
+
+        if (hit.collider == null) return true;
+        if (hit.collider.GetComponentInParent<SawRunnerAI>() != null) return true;
+        if (hit.collider.GetComponentInParent<PlayerController>() != null) return true;
+        if (hit.collider.GetComponentInParent<CabinetController>() != null) return true;
+        return false;
+    }
+
+    void UpdateFootsteps(float actualSpeed, float dt)
+    {
+        if (footstepSource == null || footstepClips == null || footstepClips.Length == 0) return;
+        if (actualSpeed < 0.35f)
+        {
+            stepDistanceAccum = Mathf.Min(stepDistanceAccum, stepDistance * 0.5f);
+            return;
+        }
+
+        stepDistanceAccum += actualSpeed * dt;
+        if (stepDistanceAccum < stepDistance) return;
+        stepDistanceAccum -= stepDistance;
+
+        int idx = Random.Range(0, footstepClips.Length);
+        if (footstepClips.Length > 1 && idx == lastStepIndex)
+            idx = (idx + 1) % footstepClips.Length;
+        lastStepIndex = idx;
+
+        AudioClip clip = footstepClips[idx];
+        if (clip == null) return;
+
+        bool chasing = state == AIState.Chase || targetCabinet != null;
+        footstepSource.pitch = Random.Range(0.95f, 1.05f) * (chasing ? 1.05f : 1.0f);
+        footstepSource.PlayOneShot(clip, chasing ? chaseStepVolume : patrolStepVolume);
     }
 
     void UpdateNavigation(float dt, bool canSee, float actualSpeed)
@@ -286,7 +586,21 @@ public class SawRunnerAI : MonoBehaviour
         if (state == AIState.Chase)
         {
             agent.acceleration = 16f;
-            if (canSee)
+            if (targetCabinet != null)
+            {
+                agent.speed = chaseSpeed;
+                repathTimer -= dt;
+                if (repathTimer <= 0f)
+                {
+                    repathTimer = repathInterval;
+                    Vector3 dest = targetCabinet.FrontStandPosition;
+                    if (NavMesh.SamplePosition(dest, out NavMeshHit hit, 2.5f, NavMesh.AllAreas))
+                        agent.SetDestination(hit.position);
+                    else
+                        agent.SetDestination(dest);
+                }
+            }
+            else if (canSee)
             {
                 agent.speed = chaseSpeed;
                 repathTimer -= dt;
@@ -426,6 +740,7 @@ public class SawRunnerAI : MonoBehaviour
         if (player == null || player.IsHidden || player.IsDying) return;
         if (distance > catchRange) return;
         if (!HasClearLineToPlayer()) return;
+        PlayCaughtVoice();
         player.TriggerDeath(transform);
     }
 

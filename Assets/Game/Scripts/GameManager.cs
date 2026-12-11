@@ -10,7 +10,7 @@ using UnityEngine.Video;
 /// </summary>
 public class GameManager : MonoBehaviour
 {
-    public enum GameState { MainMenu, IntroCutscene, Playing, Paused, GameOver, Victory }
+    public enum GameState { MainMenu, IntroCutscene, EndingCutscene, Playing, Paused, GameOver, Victory }
 
     [Serializable]
     class CheckpointData
@@ -40,6 +40,12 @@ public class GameManager : MonoBehaviour
 
     [Header("Cutscene")]
     public VideoClip introCutscene;
+    public VideoClip endingCutscene;
+    public int maxCatches = 3;
+
+    [Header("Audio")]
+    public AudioClip menuMusic;
+    [Range(0f, 1f)] public float menuMusicVolume = 0.65f;
 
     [Header("Minimap")]
     public Bounds mapBounds = new Bounds(Vector3.zero, new Vector3(132.6f, 10f, 132.6f));
@@ -63,11 +69,15 @@ public class GameManager : MonoBehaviour
     bool hasCheckpointCache;
     VideoPlayer videoPlayer;
     AudioSource videoAudio;
+    AudioSource menuMusicSource;
     RenderTexture videoRT;
     bool cutsceneFinishedPending;
+    bool cutsceneIsEnding;
+    int catchCount;
 
     Texture2D whiteTex;
     Texture2D darkPanelTex;
+    Texture2D menuScrimTex;
     Texture2D highlightTex;
     GUIStyle titleStyle;
     GUIStyle menuBtnStyle;
@@ -115,10 +125,10 @@ public class GameManager : MonoBehaviour
     {
         if (toastTimer > 0f) toastTimer = Mathf.Max(0f, toastTimer - Time.unscaledDeltaTime);
 
-        if (state == GameState.IntroCutscene)
+        if (state == GameState.IntroCutscene || state == GameState.EndingCutscene)
         {
             if (cutsceneFinishedPending || Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Return))
-                FinishIntroCutscene();
+                FinishVideoCutscene();
             return;
         }
 
@@ -184,11 +194,13 @@ public class GameManager : MonoBehaviour
             if (player.playerCamera != null) player.playerCamera.gameObject.SetActive(false);
         }
         EnsureActiveAudioListener(false);
+        UpdateMenuMusic(true);
 
         if (exitDoor != null) exitDoor.ResetDoor(false);
 
         if (sawRunner != null)
         {
+            sawRunner.StopVoice();
             sawRunner.SetActiveAI(false);
             if (menuMonsterSpot != null)
                 sawRunner.WarpTo(menuMonsterSpot.position, menuMonsterSpot.rotation);
@@ -206,6 +218,7 @@ public class GameManager : MonoBehaviour
         collectedCount = 0;
         for (int i = 0; i < collectedFlags.Length; i++) collectedFlags[i] = false;
         elapsedTime = 0f;
+        catchCount = 0;
 
         ResetWorldEntities(false);
 
@@ -228,20 +241,48 @@ public class GameManager : MonoBehaviour
 
     void StartIntroCutscene()
     {
+        StartVideoCutscene(introCutscene, false);
+    }
+
+    void StartEndingCutscene()
+    {
+        StartVideoCutscene(endingCutscene, true);
+    }
+
+    void StartVideoCutscene(VideoClip clip, bool isEnding)
+    {
         StopCutscenePlayback();
-        state = GameState.IntroCutscene;
+        UpdateMenuMusic(false);
+        cutsceneIsEnding = isEnding;
+        state = isEnding ? GameState.EndingCutscene : GameState.IntroCutscene;
         cutsceneFinishedPending = false;
         Time.timeScale = 1f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
 
-        if (menuCamera != null) menuCamera.gameObject.SetActive(true);
-        if (player != null && player.playerCamera != null) player.playerCamera.gameObject.SetActive(false);
-        if (sawRunner != null) sawRunner.SetActiveAI(false);
-        EnsureActiveAudioListener(false);
+        if (isEnding)
+        {
+            // Stay in the player's view so the ending reads as a continuation of the escape.
+            if (menuCamera != null) menuCamera.gameObject.SetActive(false);
+            if (player != null && player.playerCamera != null)
+                player.playerCamera.gameObject.SetActive(true);
+            EnsureActiveAudioListener(true);
+        }
+        else
+        {
+            if (menuCamera != null) menuCamera.gameObject.SetActive(true);
+            if (player != null && player.playerCamera != null)
+                player.playerCamera.gameObject.SetActive(false);
+            EnsureActiveAudioListener(false);
+        }
+        if (sawRunner != null)
+        {
+            sawRunner.StopVoice();
+            sawRunner.SetActiveAI(false);
+        }
 
-        int w = Mathf.Clamp((int)introCutscene.width, 640, 1920);
-        int h = Mathf.Clamp((int)introCutscene.height, 360, 1080);
+        int w = Mathf.Clamp((int)clip.width, 640, 1920);
+        int h = Mathf.Clamp((int)clip.height, 360, 1080);
         videoRT = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32);
         videoRT.Create();
 
@@ -257,14 +298,22 @@ public class GameManager : MonoBehaviour
         if (videoPlayer == null) videoPlayer = gameObject.AddComponent<VideoPlayer>();
         videoPlayer.playOnAwake = false;
         videoPlayer.source = VideoSource.VideoClip;
-        videoPlayer.clip = introCutscene;
+        videoPlayer.clip = clip;
         videoPlayer.renderMode = VideoRenderMode.RenderTexture;
         videoPlayer.targetTexture = videoRT;
         videoPlayer.isLooping = false;
-        videoPlayer.audioOutputMode = VideoAudioOutputMode.AudioSource;
-        videoPlayer.controlledAudioTrackCount = 1;
-        videoPlayer.EnableAudioTrack(0, true);
-        videoPlayer.SetTargetAudioSource(0, videoAudio);
+        if (clip.audioTrackCount > 0)
+        {
+            videoPlayer.audioOutputMode = VideoAudioOutputMode.AudioSource;
+            videoPlayer.controlledAudioTrackCount = 1;
+            videoPlayer.EnableAudioTrack(0, true);
+            videoPlayer.SetTargetAudioSource(0, videoAudio);
+        }
+        else
+        {
+            videoPlayer.audioOutputMode = VideoAudioOutputMode.None;
+            videoPlayer.controlledAudioTrackCount = 0;
+        }
         videoPlayer.prepareCompleted -= OnCutscenePrepared;
         videoPlayer.prepareCompleted += OnCutscenePrepared;
         videoPlayer.loopPointReached -= OnCutsceneEnded;
@@ -279,9 +328,12 @@ public class GameManager : MonoBehaviour
 
     void OnCutscenePrepared(VideoPlayer vp)
     {
-        if (state != GameState.IntroCutscene || vp == null) return;
-        vp.EnableAudioTrack(0, true);
-        vp.SetTargetAudioSource(0, videoAudio);
+        if ((state != GameState.IntroCutscene && state != GameState.EndingCutscene) || vp == null) return;
+        if (vp.clip != null && vp.clip.audioTrackCount > 0)
+        {
+            vp.EnableAudioTrack(0, true);
+            vp.SetTargetAudioSource(0, videoAudio);
+        }
         if (videoAudio != null)
         {
             videoAudio.mute = false;
@@ -293,6 +345,18 @@ public class GameManager : MonoBehaviour
     void OnCutsceneEnded(VideoPlayer vp)
     {
         cutsceneFinishedPending = true;
+    }
+
+    void FinishVideoCutscene()
+    {
+        bool wasEnding = cutsceneIsEnding;
+        StopCutscenePlayback();
+        if (wasEnding)
+        {
+            EnterVictoryOverlay();
+            return;
+        }
+        FinishIntroCutscene();
     }
 
     void FinishIntroCutscene()
@@ -308,6 +372,7 @@ public class GameManager : MonoBehaviour
     void StopCutscenePlayback()
     {
         cutsceneFinishedPending = false;
+        cutsceneIsEnding = false;
         if (videoPlayer != null)
         {
             videoPlayer.prepareCompleted -= OnCutscenePrepared;
@@ -339,6 +404,30 @@ public class GameManager : MonoBehaviour
 
         if (menuListener != null) menuListener.enabled = !gameplayActive;
         if (playerListener != null) playerListener.enabled = gameplayActive;
+    }
+
+    void UpdateMenuMusic(bool shouldPlay)
+    {
+        if (menuMusic == null) return;
+        if (menuMusicSource == null)
+        {
+            menuMusicSource = gameObject.AddComponent<AudioSource>();
+            menuMusicSource.playOnAwake = false;
+            menuMusicSource.loop = true;
+            menuMusicSource.spatialBlend = 0f;
+            menuMusicSource.ignoreListenerPause = true;
+        }
+
+        menuMusicSource.volume = menuMusicVolume;
+        if (shouldPlay)
+        {
+            if (menuMusicSource.clip != menuMusic) menuMusicSource.clip = menuMusic;
+            if (!menuMusicSource.isPlaying) menuMusicSource.Play();
+        }
+        else if (menuMusicSource.isPlaying)
+        {
+            menuMusicSource.Stop();
+        }
     }
 
     public void ContinueFromCheckpoint()
@@ -426,6 +515,7 @@ public class GameManager : MonoBehaviour
             player.playerCamera.fieldOfView = playerFov;
         }
         EnsureActiveAudioListener(true);
+        UpdateMenuMusic(false);
 
         if (sawRunner != null)
         {
@@ -560,27 +650,68 @@ public class GameManager : MonoBehaviour
         Time.timeScale = pause ? 0f : 1f;
         Cursor.lockState = pause ? CursorLockMode.None : CursorLockMode.Locked;
         Cursor.visible = pause;
+        if (sawRunner != null) sawRunner.SetVoicePaused(pause);
     }
 
     public void GameOver()
     {
         if (state != GameState.Playing) return;
         state = GameState.GameOver;
+        UpdateMenuMusic(false);
+        catchCount++;
         Time.timeScale = 0f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
-        RefreshCheckpointFlag();
+        // Let SawRunner's catch voice line keep playing over the Game Over overlay
         if (sawRunner != null) sawRunner.SetActiveAI(false);
+
+        // Third catch destroys every checkpoint: the run can only restart from scratch.
+        if (catchCount >= maxCatches && File.Exists(CheckpointPath))
+        {
+            try
+            {
+                File.Delete(CheckpointPath);
+                ShowToast("ALL CHECKPOINTS DESTROYED");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[GameManager] Failed to delete checkpoint: " + e.Message);
+            }
+        }
+
+        RefreshCheckpointFlag();
     }
 
     public void TriggerVictory()
     {
         if (state != GameState.Playing) return;
+        if (sawRunner != null)
+        {
+            sawRunner.StopVoice();
+            sawRunner.SetActiveAI(false);
+        }
+
+        if (endingCutscene != null)
+        {
+            StartEndingCutscene();
+            return;
+        }
+
+        EnterVictoryOverlay();
+    }
+
+    void EnterVictoryOverlay()
+    {
         state = GameState.Victory;
+        UpdateMenuMusic(false);
         Time.timeScale = 0f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
-        if (sawRunner != null) sawRunner.SetActiveAI(false);
+        if (sawRunner != null)
+        {
+            sawRunner.StopVoice();
+            sawRunner.SetActiveAI(false);
+        }
     }
 
     void QuitGame()
@@ -627,8 +758,9 @@ public class GameManager : MonoBehaviour
         if (whiteTex == null)
         {
             whiteTex = Texture2D.whiteTexture;
-            darkPanelTex = MakeSolidTex(new Color(0.03f, 0.03f, 0.035f, 0.86f));
-            highlightTex = MakeHorizontalGradientTex(new Color(0.55f, 0.08f, 0.08f, 0.72f), new Color(0.55f, 0.08f, 0.08f, 0f));
+            darkPanelTex = MakeSolidTex(new Color(0.03f, 0.035f, 0.03f, 0.88f));
+            menuScrimTex = MakeHorizontalGradientTex(new Color(0.02f, 0.026f, 0.022f, 0.84f), new Color(0.02f, 0.026f, 0.022f, 0f));
+            highlightTex = MakeHorizontalGradientTex(new Color(0.48f, 0.54f, 0.40f, 0.42f), new Color(0.48f, 0.54f, 0.40f, 0f));
         }
 
         if (titleStyle == null)
@@ -711,7 +843,7 @@ public class GameManager : MonoBehaviour
         float vw = Screen.width / scale;
         float vh = Screen.height / scale;
 
-        if (state == GameState.IntroCutscene)
+        if (state == GameState.IntroCutscene || state == GameState.EndingCutscene)
         {
             DrawCutsceneOverlay(vw, vh);
             GUI.matrix = prevMatrix;
@@ -739,7 +871,9 @@ public class GameManager : MonoBehaviour
         }
         else if (state == GameState.GameOver)
         {
-            DrawEndOverlay(vw, vh, "YOU WERE CAUGHT", new Color(0.88f, 0.16f, 0.16f), true);
+            bool checkpointsWiped = catchCount >= maxCatches;
+            string heading = checkpointsWiped ? "CHECKPOINTS DESTROYED" : $"YOU WERE CAUGHT  ({catchCount}/{maxCatches})";
+            DrawEndOverlay(vw, vh, heading, new Color(0.88f, 0.16f, 0.16f), true);
         }
         else if (state == GameState.Victory)
         {
@@ -760,7 +894,7 @@ public class GameManager : MonoBehaviour
 
         GUI.Label(new Rect(vw - 320f, vh - 58f, 280f, 34f), "[SPACE] Skip Cutscene", hudStyle);
         if (GUI.Button(new Rect(vw - 140f, vh - 96f, 100f, 32f), "SKIP"))
-            FinishIntroCutscene();
+            FinishVideoCutscene();
         GUI.color = prev;
     }
 
@@ -876,8 +1010,8 @@ public class GameManager : MonoBehaviour
         float x = 135f;
         float y = 170f;
 
-        // Subtle left-side scrim for readability
-        GUI.DrawTexture(new Rect(0f, 0f, 560f, vh), highlightTex);
+        // Subtle dark charcoal-olive left-side scrim for readability without a red wash
+        GUI.DrawTexture(new Rect(0f, 0f, 620f, vh), menuScrimTex);
 
         GUI.Label(new Rect(x, y, 540f, 150f), "LEVEL 2:\nPIPE DREAMS", titleStyle);
 
@@ -894,7 +1028,13 @@ public class GameManager : MonoBehaviour
             if (hovered) menuSelection = i;
 
             if ((hovered || menuSelection == i) && enabled)
+            {
                 GUI.DrawTexture(r, highlightTex);
+                Color prev = GUI.color;
+                GUI.color = new Color(0.86f, 0.90f, 0.76f, 0.95f);
+                GUI.DrawTexture(new Rect(r.x, r.y, 4f, r.height), whiteTex);
+                GUI.color = prev;
+            }
 
             GUIStyle st = enabled ? menuBtnStyle : menuBtnDisabledStyle;
             string text = (i == 1 && !canContinue) ? "CONTINUE (NO SAVE)" : labels[i];
@@ -1012,7 +1152,10 @@ public class GameManager : MonoBehaviour
 
         TimeSpan ts = TimeSpan.FromSeconds(elapsedTime);
         string summary = $"Books Collected: {collectedCount} / 11   |   Time: {(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}";
+        if (isGameOver) summary += $"   |   Caught {catchCount}/{maxCatches}";
         GUI.Label(new Rect(0f, vh * 0.28f + 72f, vw, 34f), summary, promptStyle);
+        if (isGameOver && catchCount >= maxCatches)
+            GUI.Label(new Rect(0f, vh * 0.28f + 112f, vw, 30f), "All checkpoints destroyed - start a new game.", promptStyle);
 
         float bw = 260f;
         float bx = (vw - bw) * 0.5f;
