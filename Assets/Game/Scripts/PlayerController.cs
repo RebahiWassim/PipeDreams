@@ -47,6 +47,11 @@ public class PlayerController : MonoBehaviour
     public float crouchStepVolume = 0.20f;
 
     CharacterController cc;
+    readonly RaycastHit[] sphereHitBuffer = new RaycastHit[32];
+    readonly Collider[] overlapBuffer = new Collider[48];
+    int interactionMask;
+    string lastRawPrompt;
+    string cachedFormattedPrompt = "";
     float pitch;
     float verticalSpeed;
     float bobTime;
@@ -72,6 +77,7 @@ public class PlayerController : MonoBehaviour
     void Awake()
     {
         cc = GetComponent<CharacterController>();
+        interactionMask = ~LayerMask.GetMask("Player", "Ignore Raycast");
         if (playerCamera == null) playerCamera = GetComponentInChildren<Camera>(true);
         if (flashlight != null) baseFlashlightIntensity = flashlight.intensity;
         if (footstepSource == null) footstepSource = GetComponent<AudioSource>();
@@ -122,8 +128,7 @@ public class PlayerController : MonoBehaviour
         bool crouchInput = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.C);
         if (!crouchInput && crouching)
         {
-            int mask = ~LayerMask.GetMask("Player", "Ignore Raycast");
-            if (Physics.Raycast(transform.position + Vector3.up * 1.0f, Vector3.up, 0.85f, mask, QueryTriggerInteraction.Ignore))
+            if (Physics.Raycast(transform.position + Vector3.up * 1.0f, Vector3.up, 0.85f, interactionMask, QueryTriggerInteraction.Ignore))
                 crouchInput = true;
         }
         crouching = crouchInput;
@@ -255,25 +260,24 @@ public class PlayerController : MonoBehaviour
         {
             Vector3 origin = playerCamera.transform.position;
             Vector3 dir = playerCamera.transform.forward;
-            int mask = ~LayerMask.GetMask("Player", "Ignore Raycast");
 
-            if (Physics.Raycast(origin, dir, out RaycastHit hit, interactRange, mask, QueryTriggerInteraction.Ignore))
+            if (Physics.Raycast(origin, dir, out RaycastHit hit, interactRange, interactionMask, QueryTriggerInteraction.Ignore))
                 target = hit.collider.GetComponent<Interactable>() ?? hit.collider.GetComponentInParent<Interactable>();
 
             if (target == null)
             {
-                RaycastHit[] sphereHits = Physics.SphereCastAll(origin, 0.32f, dir, interactRange, mask, QueryTriggerInteraction.Ignore);
+                int hitCount = Physics.SphereCastNonAlloc(origin, 0.32f, dir, sphereHitBuffer, interactRange, interactionMask, QueryTriggerInteraction.Ignore);
                 float bestDist = float.MaxValue;
-                for (int i = 0; i < sphereHits.Length; i++)
+                for (int i = 0; i < hitCount; i++)
                 {
-                    Collider col = sphereHits[i].collider;
-                    if (col == null || col.GetComponentInParent<PlayerController>() != null) continue;
+                    Collider col = sphereHitBuffer[i].collider;
+                    if (col == null || col == cc || col.transform.IsChildOf(transform)) continue;
                     Interactable cand = col.GetComponent<Interactable>() ?? col.GetComponentInParent<Interactable>();
                     if (cand == null) continue;
-                    if (IsSightBlockedToInteractable(origin, col, cand, mask)) continue;
-                    if (sphereHits[i].distance < bestDist)
+                    if (IsSightBlockedToInteractable(origin, col, cand)) continue;
+                    if (sphereHitBuffer[i].distance < bestDist)
                     {
-                        bestDist = sphereHits[i].distance;
+                        bestDist = sphereHitBuffer[i].distance;
                         target = cand;
                     }
                 }
@@ -282,12 +286,12 @@ public class PlayerController : MonoBehaviour
             // Proximity cone fallback so low books on tables/crates detect cleanly when standing beside them
             if (target == null)
             {
-                Collider[] nearby = Physics.OverlapSphere(origin, interactRange, mask, QueryTriggerInteraction.Ignore);
+                int nearbyCount = Physics.OverlapSphereNonAlloc(origin, interactRange, overlapBuffer, interactionMask, QueryTriggerInteraction.Ignore);
                 float bestScore = float.MaxValue;
-                for (int i = 0; i < nearby.Length; i++)
+                for (int i = 0; i < nearbyCount; i++)
                 {
-                    Collider col = nearby[i];
-                    if (col == null || col.GetComponentInParent<PlayerController>() != null) continue;
+                    Collider col = overlapBuffer[i];
+                    if (col == null || col == cc || col.transform.IsChildOf(transform)) continue;
                     Interactable cand = col.GetComponent<Interactable>() ?? col.GetComponentInParent<Interactable>();
                     if (cand == null) continue;
                     Vector3 toCand = col.bounds.center - origin;
@@ -295,7 +299,7 @@ public class PlayerController : MonoBehaviour
                     if (dist < 0.05f || dist > interactRange) continue;
                     float angle = Vector3.Angle(dir, toCand / dist);
                     if (angle > 60f) continue;
-                    if (IsSightBlockedToInteractable(origin, col, cand, mask)) continue;
+                    if (IsSightBlockedToInteractable(origin, col, cand)) continue;
                     float score = dist + angle * 0.02f;
                     if (score < bestScore)
                     {
@@ -308,7 +312,13 @@ public class PlayerController : MonoBehaviour
 
         if (target != null)
         {
-            gm.SetPrompt("[E] " + target.Prompt);
+            string raw = target.Prompt;
+            if (!ReferenceEquals(raw, lastRawPrompt) && raw != lastRawPrompt)
+            {
+                lastRawPrompt = raw;
+                cachedFormattedPrompt = "[E] " + raw;
+            }
+            gm.SetPrompt(cachedFormattedPrompt);
             if (Input.GetKeyDown(KeyCode.E))
                 target.Interact(this);
         }
@@ -318,14 +328,14 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    static bool IsSightBlockedToInteractable(Vector3 origin, Collider col, Interactable cand, int mask)
+    bool IsSightBlockedToInteractable(Vector3 origin, Collider col, Interactable cand)
     {
-        if (!Physics.Linecast(origin, col.bounds.center, out RaycastHit blockHit, mask, QueryTriggerInteraction.Ignore))
+        if (!Physics.Linecast(origin, col.bounds.center, out RaycastHit blockHit, interactionMask, QueryTriggerInteraction.Ignore))
+            return false;
+        if (blockHit.collider == col || blockHit.collider == cc || blockHit.collider.transform.IsChildOf(transform))
             return false;
         Interactable hitOwner = blockHit.collider.GetComponent<Interactable>() ?? blockHit.collider.GetComponentInParent<Interactable>();
-        if (hitOwner == cand || blockHit.collider.GetComponentInParent<PlayerController>() != null)
-            return false;
-        return true;
+        return hitOwner != cand;
     }
 
     public void SetHidden(bool value, CabinetController cabinet = null)

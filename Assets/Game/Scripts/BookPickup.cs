@@ -15,6 +15,8 @@ public class BookPickup : Interactable
     Vector3 baseVisualLocalPos;
     bool initialized;
     bool collected;
+    int cachedPromptCount = -1;
+    string cachedPrompt = "Pick up Book (0/11)";
 
     public bool IsCollected => collected;
 
@@ -48,7 +50,12 @@ public class BookPickup : Interactable
         get
         {
             int count = GameManager.Instance != null ? GameManager.Instance.CollectedBooks : 0;
-            return $"Pick up Book ({count}/11)";
+            if (count != cachedPromptCount)
+            {
+                cachedPromptCount = count;
+                cachedPrompt = $"Pick up Book ({count}/11)";
+            }
+            return cachedPrompt;
         }
     }
 

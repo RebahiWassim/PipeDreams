@@ -51,6 +51,7 @@ public class SawRunnerAI : MonoBehaviour
     [Range(0f, 1f)] public float voiceVolume = 0.95f;
 
     NavMeshAgent agent;
+    NavMeshPath reusablePath;
     AIState state = AIState.Patrol;
     bool aiActive;
     bool hasSpeedParam;
@@ -83,6 +84,7 @@ public class SawRunnerAI : MonoBehaviour
     void Awake()
     {
         agent = GetComponent<NavMeshAgent>();
+        reusablePath = new NavMeshPath();
         if (animator == null) animator = GetComponentInChildren<Animator>(true);
 
         if (animator != null)
@@ -547,8 +549,9 @@ public class SawRunnerAI : MonoBehaviour
             return true;
 
         if (hit.collider == null) return true;
-        if (hit.collider.GetComponentInParent<SawRunnerAI>() != null) return true;
-        if (hit.collider.GetComponentInParent<PlayerController>() != null) return true;
+        Transform ht = hit.collider.transform;
+        if (ht.IsChildOf(transform)) return true;
+        if (player != null && ht.IsChildOf(player.transform)) return true;
         if (hit.collider.GetComponentInParent<CabinetController>() != null) return true;
         return false;
     }
@@ -670,7 +673,7 @@ public class SawRunnerAI : MonoBehaviour
 
         Vector3 min = patrolBounds.min;
         Vector3 max = patrolBounds.max;
-        NavMeshPath path = new NavMeshPath();
+        NavMeshPath path = reusablePath ?? (reusablePath = new NavMeshPath());
 
         if (booksCollected > 0)
         {
@@ -754,8 +757,9 @@ public class SawRunnerAI : MonoBehaviour
             return true;
 
         if (hit.collider == null) return true;
-        if (hit.collider.GetComponentInParent<SawRunnerAI>() != null) return true;
-        if (hit.collider.GetComponentInParent<PlayerController>() != null) return true;
+        Transform ht = hit.collider.transform;
+        if (ht.IsChildOf(transform)) return true;
+        if (ht.IsChildOf(player.transform)) return true;
         return false;
     }
 }

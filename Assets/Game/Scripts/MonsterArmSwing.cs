@@ -49,6 +49,7 @@ public class MonsterArmSwing : MonoBehaviour
         speed = Mathf.Lerp(speed, delta.magnitude / dt, Mathf.Clamp01(dt * 8f));
 
         float playback = Mathf.Clamp01(speed / Mathf.Max(0.01f, referenceSpeed));
+        if (playback < 0.001f) return;
         phase += dt * Mathf.PI * 2f * frequency * playback;
         float swing = Mathf.Sin(phase) * swingAngle * playback;
         Vector3 axis = transform.right;

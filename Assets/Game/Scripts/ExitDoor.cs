@@ -15,6 +15,9 @@ public class ExitDoor : Interactable
 
     float currentAngle;
     bool victoryTriggered;
+    Material runtimeIndicatorMat;
+    int cachedLockedCount = -1;
+    string cachedLockedPrompt = "Locked — Need 11 Books (0/11)";
 
     void Awake()
     {
@@ -22,12 +25,21 @@ public class ExitDoor : Interactable
         ApplyVisualStatus();
     }
 
+    void OnDestroy()
+    {
+        if (runtimeIndicatorMat != null)
+            Destroy(runtimeIndicatorMat);
+    }
+
     void Update()
     {
         if (hinge == null) return;
         float target = isOpen ? openAngle : 0f;
-        currentAngle = Mathf.MoveTowards(currentAngle, target, openSpeed * Time.deltaTime);
-        hinge.localRotation = Quaternion.Euler(0f, currentAngle, 0f);
+        if (!Mathf.Approximately(currentAngle, target))
+        {
+            currentAngle = Mathf.MoveTowards(currentAngle, target, openSpeed * Time.deltaTime);
+            hinge.localRotation = Quaternion.Euler(0f, currentAngle, 0f);
+        }
 
         if (isOpen && !victoryTriggered && Mathf.Abs(currentAngle) >= Mathf.Abs(openAngle) * 0.65f)
         {
@@ -45,7 +57,12 @@ public class ExitDoor : Interactable
             if (!isUnlocked)
             {
                 int count = GameManager.Instance != null ? GameManager.Instance.CollectedBooks : 0;
-                return $"Locked — Need 11 Books ({count}/11)";
+                if (count != cachedLockedCount)
+                {
+                    cachedLockedCount = count;
+                    cachedLockedPrompt = $"Locked — Need 11 Books ({count}/11)";
+                }
+                return cachedLockedPrompt;
             }
             return "Open Exit Door";
         }
@@ -89,12 +106,13 @@ public class ExitDoor : Interactable
         if (statusLight != null) statusLight.color = stateColor;
         if (statusIndicatorRenderer != null && statusIndicatorRenderer.sharedMaterial != null)
         {
-            Material mat = statusIndicatorRenderer.material;
-            mat.color = stateColor;
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", stateColor);
-            if (mat.HasProperty("baseColorFactor")) mat.SetColor("baseColorFactor", stateColor);
-            if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", stateColor * 2.5f);
-            if (mat.HasProperty("emissiveFactor")) mat.SetColor("emissiveFactor", stateColor * 2.5f);
+            if (runtimeIndicatorMat == null)
+                runtimeIndicatorMat = statusIndicatorRenderer.material;
+            runtimeIndicatorMat.color = stateColor;
+            if (runtimeIndicatorMat.HasProperty("_BaseColor")) runtimeIndicatorMat.SetColor("_BaseColor", stateColor);
+            if (runtimeIndicatorMat.HasProperty("baseColorFactor")) runtimeIndicatorMat.SetColor("baseColorFactor", stateColor);
+            if (runtimeIndicatorMat.HasProperty("_EmissionColor")) runtimeIndicatorMat.SetColor("_EmissionColor", stateColor * 2.5f);
+            if (runtimeIndicatorMat.HasProperty("emissiveFactor")) runtimeIndicatorMat.SetColor("emissiveFactor", stateColor * 2.5f);
         }
     }
 }

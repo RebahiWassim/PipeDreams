@@ -57,6 +57,8 @@ public class GameManager : MonoBehaviour
     public float masterVolume = 1.0f;
     public bool invertY;
 
+    static readonly string[] MenuLabels = { "NEW GAME", "CONTINUE", "SETTINGS", "QUIT" };
+
     GameState state = GameState.MainMenu;
     bool settingsOpen;
     bool[] collectedFlags = new bool[11];
@@ -67,6 +69,12 @@ public class GameManager : MonoBehaviour
     float toastTimer;
     int menuSelection;
     bool hasCheckpointCache;
+    string checkpointPathCache;
+    NavMeshPath reusablePath;
+    int cachedTimecodeSeconds = -1;
+    string cachedTimecode = "0:00:00";
+    int cachedHudBooks = -1;
+    string cachedBooksLabel = "BOOKS: 0 / 11";
     VideoPlayer videoPlayer;
     AudioSource videoAudio;
     AudioSource menuMusicSource;
@@ -92,13 +100,22 @@ public class GameManager : MonoBehaviour
     public bool IsPlaying => state == GameState.Playing;
     public int CollectedBooks => collectedCount;
 
-    string CheckpointPath => Path.Combine(Application.persistentDataPath, "checkpoint.json");
+    string CheckpointPath => checkpointPathCache ?? (checkpointPathCache = Path.Combine(Application.persistentDataPath, "checkpoint.json"));
 
     void Awake()
     {
         Instance = this;
+        reusablePath = new NavMeshPath();
         LoadSettings();
         RefreshCheckpointFlag();
+    }
+
+    void OnDestroy()
+    {
+        StopCutscenePlayback();
+        if (darkPanelTex != null) Destroy(darkPanelTex);
+        if (menuScrimTex != null) Destroy(menuScrimTex);
+        if (highlightTex != null) Destroy(highlightTex);
     }
 
     void Start()
@@ -526,7 +543,7 @@ public class GameManager : MonoBehaviour
 
     Vector3 FindSafeMonsterPosition(Vector3 avoidPos, float minDistance)
     {
-        NavMeshPath path = new NavMeshPath();
+        NavMeshPath path = reusablePath ?? (reusablePath = new NavMeshPath());
         if (sawRunner != null)
         {
             Bounds b = sawRunner.patrolBounds;
@@ -928,10 +945,17 @@ public class GameManager : MonoBehaviour
         GUI.color = new Color(0.95f, 0.96f, 0.98f, 0.85f);
         GUI.Label(new Rect(vw - pad - 68f, pad + 56f, 60f, 28f), ">>", vhsMonoStyle);
 
-        // Timecode bottom-left
-        TimeSpan ts = TimeSpan.FromSeconds(isMenu ? 0.0 : elapsedTime);
-        string tc = $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}";
-        GUI.Label(new Rect(pad + 34f, vh - pad - 54f, 180f, 34f), tc, vhsMonoStyle);
+        // Timecode bottom-left (formatted at most once per second to avoid OnGUI GC allocations)
+        int wholeSeconds = isMenu ? 0 : Mathf.Max(0, (int)elapsedTime);
+        if (wholeSeconds != cachedTimecodeSeconds)
+        {
+            cachedTimecodeSeconds = wholeSeconds;
+            int hrs = wholeSeconds / 3600;
+            int mins = (wholeSeconds / 60) % 60;
+            int secs = wholeSeconds % 60;
+            cachedTimecode = $"{hrs}:{mins:D2}:{secs:D2}";
+        }
+        GUI.Label(new Rect(pad + 34f, vh - pad - 54f, 180f, 34f), cachedTimecode, vhsMonoStyle);
 
         // Battery icon bottom-right
         float bx = vw - pad - 96f;
@@ -1015,12 +1039,11 @@ public class GameManager : MonoBehaviour
 
         GUI.Label(new Rect(x, y, 540f, 150f), "LEVEL 2:\nPIPE DREAMS", titleStyle);
 
-        string[] labels = { "NEW GAME", "CONTINUE", "SETTINGS", "QUIT" };
         bool canContinue = HasCheckpoint();
         float btnY = y + 205f;
         float rowH = 54f;
 
-        for (int i = 0; i < labels.Length; i++)
+        for (int i = 0; i < MenuLabels.Length; i++)
         {
             Rect r = new Rect(x - 10f, btnY + i * rowH, 340f, 44f);
             bool enabled = i != 1 || canContinue;
@@ -1037,7 +1060,7 @@ public class GameManager : MonoBehaviour
             }
 
             GUIStyle st = enabled ? menuBtnStyle : menuBtnDisabledStyle;
-            string text = (i == 1 && !canContinue) ? "CONTINUE (NO SAVE)" : labels[i];
+            string text = (i == 1 && !canContinue) ? "CONTINUE (NO SAVE)" : MenuLabels[i];
             GUI.Label(r, text, st);
 
             if (enabled && Event.current.type == EventType.MouseDown && Event.current.button == 0 && hovered)
@@ -1053,7 +1076,12 @@ public class GameManager : MonoBehaviour
         float x = 92f;
         float y = 84f;
 
-        GUI.Label(new Rect(x, y, 360f, 34f), $"BOOKS: {collectedCount} / 11", hudBoldStyle);
+        if (collectedCount != cachedHudBooks)
+        {
+            cachedHudBooks = collectedCount;
+            cachedBooksLabel = $"BOOKS: {collectedCount} / 11";
+        }
+        GUI.Label(new Rect(x, y, 360f, 34f), cachedBooksLabel, hudBoldStyle);
         string obj = collectedCount >= 11 ? "Exit unlocked! Find and open the Exit Door." : "Collect all 11 books. Hide in cabinets [E].";
         GUI.Label(new Rect(x, y + 32f, 520f, 30f), obj, hudStyle);
 

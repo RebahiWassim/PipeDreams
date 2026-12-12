@@ -125,7 +125,10 @@
 \subsubsection*{Functions}
 \begin{description}
     \fn{void Awake()}{Lifecycle initialization}
-    Assigns \code{Instance = this}, loads saved user settings from \code{PlayerPrefs} via \code{LoadSettings()}, and caches whether a checkpoint file exists on disk via \code{RefreshCheckpointFlag()}.
+    Assigns \code{Instance = this}, pre-allocates \code{reusablePath}, loads saved user settings from \code{PlayerPrefs} via \code{LoadSettings()}, and caches whether a checkpoint file exists on disk via \code{RefreshCheckpointFlag()}.
+
+    \fn{void OnDestroy()}{Procedural texture \& video cleanup}
+    Stops cutscene playback and destroys procedural IMGUI textures (\code{darkPanelTex}, \code{menuScrimTex}, \code{highlightTex}).
 
     \fn{void Start()}{Scene reference discovery \& startup}
     Auto-discovers \code{PlayerController}, \code{SawRunnerAI}, \code{ExitDoor}, all \code{BookPickup} instances, and all \code{CabinetController} instances if any inspector reference is null. Sorts the \code{books} array by \code{bookIndex} (\code{0..10}), allocates \code{collectedFlags}, and transitions into the main menu via \code{EnterMainMenu()}.
@@ -306,17 +309,17 @@
     \fn{void HandleFlashlight()}{Flashlight toggle, battery drain/recharge \& flicker}
     Toggles \code{flashlightOn} on \code{[F]} (requiring \code{> 2\%} charge to turn back on), drains battery at \code{0.65/s} while active, recharges at \code{3.5/s} while switched off, flickers intensity randomly when battery drops below \code{18\%}, and smoothly slerps the spotlight rotation toward \code{playerCamera} for subtle hand lag.
 
-    \fn{void HandleInteraction(GameManager gm)}{3-tier \code{[E]} target detection \& trigger}
-    Finds the best \code{Interactable} within \code{interactRange} (\code{3.2m}) using three progressive checks:
+    \fn{void HandleInteraction(GameManager gm)}{Zero-alloc 3-tier \code{[E]} target detection \& trigger}
+    Finds the best \code{Interactable} within \code{interactRange} (\code{3.2m}) using pre-allocated buffers and cached \code{interactionMask}:
     \begin{enumerate}
         \item Exact center-screen \code{Physics.Raycast}.
-        \item Forgiving \code{0.32m}-radius \code{Physics.SphereCastAll} selecting the closest unobstructed hit.
-        \item \code{Physics.OverlapSphere} proximity cone (\code{<= 60\textdegree} from look vector) so low books on crates/tables remain easy to pick up when standing beside them.
+        \item Non-allocating \code{0.32m}-radius \code{Physics.SphereCastNonAlloc} into \code{sphereHitBuffer} selecting the closest unobstructed hit.
+        \item Non-allocating \code{Physics.OverlapSphereNonAlloc} into \code{overlapBuffer} (\code{<= 60\textdegree} look cone) so low books on crates/tables remain easy to pick up when standing beside them.
     \end{enumerate}
-    Updates \code{gm.SetPrompt("[E] " + target.Prompt)} and invokes \code{target.Interact(this)} when \code{E} is pressed.
+    Caches the formatted \code{"[E] " + target.Prompt} string to eliminate per-frame heap allocations, updates \code{gm.SetPrompt(...)}, and invokes \code{target.Interact(this)} when \code{E} is pressed.
 
-    \fn{static bool IsSightBlockedToInteractable(Vector3 origin, Collider col, Interactable cand, int mask)}{Occlusion guard}
-    Linecasts from the camera to \code{col.bounds.center} to ensure walls or closed doors block interaction through solid geometry.
+    \fn{bool IsSightBlockedToInteractable(Vector3 origin, Collider col, Interactable cand)}{Occlusion guard}
+    Linecasts from the camera to \code{col.bounds.center} using \code{interactionMask} to ensure walls or closed doors block interaction through solid geometry.
 
     \fn{public void SetHidden(bool value, CabinetController cabinet = null)}{Concealment \& cabinet reference setter}
     Updates \code{hidden = value} and stores \code{currentCabinet = value ? cabinet : null}, called by \code{CabinetController} as the player enters/exits or closes/opens/breaches a cabinet.
@@ -404,6 +407,9 @@
 
     \fn{void Awake()}{Hinge \& indicator setup}
     Defaults \code{hinge} to \code{transform} if unassigned and applies initial red/green beacon colors via \code{ApplyVisualStatus()}.
+
+    \fn{void OnDestroy()}{Material instance cleanup}
+    Destroys the cached \code{runtimeIndicatorMat} instance to prevent unmanaged material leaks.
 
     \fn{void Update()}{Door swing animation \& victory trigger}
     Rotates \code{hinge.localRotation} smoothly toward \code{openAngle} (or \code{0\textdegree}) at \code{openSpeed} (\code{160\textdegree/s}). Once \code{isOpen} and \code{|currentAngle| >= 0.65 * |openAngle|}, sets \code{victoryTriggered = true} and calls \code{GameManager.Instance.TriggerVictory()}.

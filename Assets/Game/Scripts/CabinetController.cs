@@ -32,19 +32,27 @@ public class CabinetController : Interactable
     void Update()
     {
         float target = isOpen ? openAngle : 0f;
-        currentAngle = Mathf.MoveTowards(currentAngle, target, swingSpeed * Time.deltaTime);
-        if (doorHinge != null)
-            doorHinge.localRotation = Quaternion.Euler(0f, currentAngle, 0f);
+        if (!Mathf.Approximately(currentAngle, target))
+        {
+            currentAngle = Mathf.MoveTowards(currentAngle, target, swingSpeed * Time.deltaTime);
+            if (doorHinge != null)
+                doorHinge.localRotation = Quaternion.Euler(0f, currentAngle, 0f);
+        }
 
         PlayerController candidate = GameManager.Instance != null ? GameManager.Instance.player : null;
         bool playerInside = false;
         if (candidate != null && interiorTrigger != null && !candidate.IsDying)
         {
-            Vector3 localProbe = interiorTrigger.transform.InverseTransformPoint(candidate.transform.position + Vector3.up * 0.9f) - interiorTrigger.center;
-            Vector3 half = interiorTrigger.size * 0.5f;
-            playerInside = Mathf.Abs(localProbe.x) <= half.x
-                        && Mathf.Abs(localProbe.y) <= half.y
-                        && Mathf.Abs(localProbe.z) <= half.z;
+            // Fast planar distance pre-reject before matrix InverseTransformPoint on all 6 cabinets
+            Vector3 diff = candidate.transform.position - transform.position;
+            if (diff.x * diff.x + diff.z * diff.z <= 4.5f)
+            {
+                Vector3 localProbe = interiorTrigger.transform.InverseTransformPoint(candidate.transform.position + Vector3.up * 0.9f) - interiorTrigger.center;
+                Vector3 half = interiorTrigger.size * 0.5f;
+                playerInside = Mathf.Abs(localProbe.x) <= half.x
+                            && Mathf.Abs(localProbe.y) <= half.y
+                            && Mathf.Abs(localProbe.z) <= half.z;
+            }
         }
 
         if (playerInside)
